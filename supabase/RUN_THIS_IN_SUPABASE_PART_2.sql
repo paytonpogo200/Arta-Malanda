@@ -10847,4 +10847,341 @@ revoke execute on function public.trading_post_listing_record_to_json(public.tra
 revoke execute on function public.trading_post_offer_record_to_json(public.trading_post_offers) from public, anon, authenticated;
 revoke execute on function public.create_trading_post_notification(uuid, text, text, text, uuid, text) from public, anon, authenticated;
 
+-- AVAILABILITY_AND_SESSIONS_BEGIN
+-- This installation hosts one campaign. The explicit roster is independent of character count.
+create table if not exists public.campaign_schedule_settings (
+  id boolean primary key default true check (id),
+  time_zone text not null default 'America/New_York'
+);
+create table if not exists public.campaign_schedule_members (
+  user_id uuid primary key references public.profiles(id) on delete cascade
+);
+create table if not exists public.campaign_weekly_availability (
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  effective_from date not null,
+  weekdays integer[] not null check (cardinality(weekdays) <= 7 and weekdays <@ array[0,1,2,3,4,5,6] and array_position(weekdays, null) is null),
+  primary key (user_id, effective_from)
+);
+create table if not exists public.campaign_availability_overrides (
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  available_date date not null,
+  status text not null check (status in ('available', 'unavailable')),
+  primary key (user_id, available_date)
+);
+create table if not exists public.campaign_blocked_dates (
+  blocked_date date primary key,
+  reason text not null default '' check (length(reason) <= 500)
+);
+create table if not exists public.campaign_scheduled_sessions (
+  id uuid primary key default gen_random_uuid(),
+  title text not null check (length(trim(title)) between 1 and 120),
+  session_date date not null,
+  starts_at timestamptz not null,
+  ends_at timestamptz,
+  time_zone text not null,
+  description text not null default '' check (length(description) <= 8000),
+  location text not null default '' check (length(location) <= 1000),
+  status text not null default 'scheduled' check (status in ('scheduled', 'cancelled')),
+  version integer not null default 1,
+  created_by uuid not null references public.profiles(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (ends_at is null or (ends_at > starts_at and ends_at <= starts_at + interval '24 hours'))
+);
+create unique index if not exists campaign_one_session_per_date on public.campaign_scheduled_sessions(session_date) where status = 'scheduled';
+create index if not exists campaign_sessions_chronological on public.campaign_scheduled_sessions(starts_at, id);
+create table if not exists public.campaign_session_rsvps (
+  session_id uuid not null references public.campaign_scheduled_sessions(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  response text not null check (response in ('attending', 'maybe', 'declined')),
+  primary key (session_id, user_id)
+);
+
+do $$
+declare v_first boolean;
+begin
+  insert into public.campaign_schedule_settings(id) values (true) on conflict do nothing returning id into v_first;
+  if v_first then
+    insert into public.campaign_schedule_members(user_id)
+    select p.id from public.profiles p where p.role = 'player' and exists (
+      select 1 from public.characters c where c.owner_user_id = p.id and c.kind = 'player'
+    ) on conflict do nothing;
+  end if;
+end $$;
+
+alter table public.campaign_schedule_settings enable row level security;
+alter table public.campaign_schedule_members enable row level security;
+alter table public.campaign_weekly_availability enable row level security;
+alter table public.campaign_availability_overrides enable row level security;
+alter table public.campaign_blocked_dates enable row level security;
+alter table public.campaign_scheduled_sessions enable row level security;
+alter table public.campaign_session_rsvps enable row level security;
+revoke all on public.campaign_schedule_settings, public.campaign_schedule_members, public.campaign_weekly_availability,
+  public.campaign_availability_overrides, public.campaign_blocked_dates, public.campaign_scheduled_sessions,
+  public.campaign_session_rsvps from public, anon, authenticated;
+
+create or replace function public.schedule_actor(p_session_token text, p_dm_only boolean default false)
+returns public.profiles language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles;
+begin
+  select * into v_actor from public.profile_from_campaign_session(p_session_token);
+  if v_actor.id is null then raise exception 'Log in to view the campaign calendar.' using errcode = '28000'; end if;
+  if p_dm_only and v_actor.role <> 'dm' then raise exception 'Only the DM can manage the campaign schedule.' using errcode = '42501'; end if;
+  if v_actor.role <> 'dm' and not exists (select 1 from public.campaign_schedule_members m where m.user_id = v_actor.id) then
+    raise exception 'The DM has not added you to the scheduling roster.' using errcode = '42501';
+  end if;
+  return v_actor;
+end $$;
+
+create or replace function public.schedule_local_instant(p_day date, p_time text, p_zone text, p_fold text default 'earlier')
+returns timestamptz language plpgsql stable set search_path = public, pg_temp as $$
+declare v_local timestamp; v_candidates timestamptz[];
+begin
+  if p_day is null or p_time is null or p_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' or p_fold not in ('earlier','later') or p_fold is null then
+    raise exception 'Choose a valid date, start time, and repeated-hour preference.';
+  end if;
+  if not exists(select 1 from pg_catalog.pg_timezone_names z where z.name = p_zone) then raise exception 'Unknown campaign time zone.'; end if;
+  v_local := p_day + p_time::time;
+  -- Ask PostgreSQL's time-zone engine for the offsets around this date, not a fixed DST assumption.
+  select array_agg(c.instant order by c.instant) into v_candidates from (
+    select distinct (v_local - ((probe at time zone p_zone) - (probe at time zone 'UTC'))) at time zone 'UTC' as instant
+    from generate_series((v_local at time zone 'UTC') - interval '36 hours', (v_local at time zone 'UTC') + interval '36 hours', interval '6 hours') probe
+  ) c where c.instant at time zone p_zone = v_local;
+  if coalesce(cardinality(v_candidates),0) = 0 then raise exception 'That local time does not exist because the clocks change. Choose another time.'; end if;
+  return case when p_fold = 'later' then v_candidates[cardinality(v_candidates)] else v_candidates[1] end;
+end $$;
+
+create or replace function public.schedule_session_json(p_session public.campaign_scheduled_sessions)
+returns jsonb language sql stable set search_path = public, pg_temp as $$
+  select jsonb_build_object('id', p_session.id, 'title', p_session.title, 'date', p_session.session_date,
+    'startsAt', p_session.starts_at, 'endsAt', p_session.ends_at, 'timeZone', p_session.time_zone,
+    'description', p_session.description, 'location', p_session.location, 'status', p_session.status, 'version', p_session.version,
+    'rsvps', (select coalesce(jsonb_agg(jsonb_build_object('userId',r.user_id,'response',r.response) order by r.user_id),'[]'::jsonb)
+      from public.campaign_session_rsvps r join public.campaign_schedule_members m on m.user_id = r.user_id where r.session_id = p_session.id))
+$$;
+
+create or replace function public.get_campaign_schedule(
+  p_session_token text, p_start date, p_end date, p_session_id uuid default null, p_history_before uuid default null
+)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_zone text; v_today date; v_cursor public.campaign_scheduled_sessions;
+begin
+  v_actor := public.schedule_actor(p_session_token);
+  select s.time_zone into v_zone from public.campaign_schedule_settings s where s.id;
+  v_today := (now() at time zone v_zone)::date;
+  if p_start is null or p_end is null or p_end < p_start or p_end - p_start > 62 then raise exception 'Choose a calendar range of no more than 63 days.'; end if;
+  if p_history_before is not null then select * into v_cursor from public.campaign_scheduled_sessions where id = p_history_before; end if;
+  return jsonb_build_object(
+    'viewerId',v_actor.id,'today',v_today,'timeZone',v_zone,
+    'members',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.display_name) order by p.display_name,p.id),'[]'::jsonb)
+      from public.campaign_schedule_members m join public.profiles p on p.id=m.user_id where p.role='player'),
+    'eligiblePlayers',case when v_actor.role='dm' then (select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'name',p.display_name) order by p.display_name,p.id),'[]'::jsonb) from public.profiles p where p.role='player') else '[]'::jsonb end,
+    'rules',(select coalesce(jsonb_agg(jsonb_build_object('userId',r.user_id,'effectiveFrom',r.effective_from,'weekdays',r.weekdays) order by r.effective_from),'[]'::jsonb)
+      from public.campaign_weekly_availability r join public.campaign_schedule_members m on m.user_id=r.user_id
+      where r.effective_from between p_start and p_end or r.effective_from between v_today and v_today+90
+        or r.effective_from=(select max(old.effective_from) from public.campaign_weekly_availability old where old.user_id=r.user_id and old.effective_from<=p_start)
+        or r.effective_from=(select max(old.effective_from) from public.campaign_weekly_availability old where old.user_id=r.user_id and old.effective_from<=v_today)),
+    'overrides',(select coalesce(jsonb_agg(jsonb_build_object('userId',o.user_id,'date',o.available_date,'status',o.status)),'[]'::jsonb)
+      from public.campaign_availability_overrides o join public.campaign_schedule_members m on m.user_id=o.user_id
+      where o.available_date between p_start and p_end or o.available_date between v_today and v_today+90),
+    'blocks',(select coalesce(jsonb_agg(jsonb_build_object('date',b.blocked_date,'reason',b.reason)),'[]'::jsonb) from public.campaign_blocked_dates b
+      where b.blocked_date between p_start and p_end or b.blocked_date between v_today and v_today+90),
+    'sessions',(select coalesce(jsonb_agg(public.schedule_session_json(s) order by s.starts_at),'[]'::jsonb) from public.campaign_scheduled_sessions s where s.status='scheduled'
+      and (s.starts_at < ((p_end+1)::timestamp at time zone v_zone) and coalesce(s.ends_at,s.starts_at+interval '1 minute') > (p_start::timestamp at time zone v_zone)
+        or s.starts_at < ((v_today+91)::timestamp at time zone v_zone) and coalesce(s.ends_at,s.starts_at+interval '1 minute') > (v_today::timestamp at time zone v_zone))),
+    'upcoming',(select coalesce(jsonb_agg(public.schedule_session_json(s) order by s.starts_at),'[]'::jsonb) from (
+      select * from public.campaign_scheduled_sessions where status='scheduled' and coalesce(ends_at,starts_at)>=now() order by starts_at limit 12) s),
+    'history',(select coalesce(jsonb_agg(public.schedule_session_json(s) order by s.starts_at desc,s.id desc),'[]'::jsonb) from (
+      select * from public.campaign_scheduled_sessions s where (s.status='cancelled' or coalesce(s.ends_at,s.starts_at)<now())
+        and (p_history_before is null or (s.starts_at,s.id)<(v_cursor.starts_at,v_cursor.id)) order by s.starts_at desc,s.id desc limit 21) s),
+    'requestedSession',(select public.schedule_session_json(s) from public.campaign_scheduled_sessions s where s.id=p_session_id)
+  );
+end $$;
+
+create or replace function public.save_campaign_availability(p_session_token text, p_changes jsonb)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_today date; v_change jsonb; v_day date; v_status text;
+begin
+  v_actor := public.schedule_actor(p_session_token);
+  perform 1 from public.campaign_schedule_settings where id for update;
+  v_actor := public.schedule_actor(p_session_token);
+  select (now() at time zone s.time_zone)::date into v_today from public.campaign_schedule_settings s where s.id;
+  if jsonb_typeof(p_changes) is distinct from 'array' or jsonb_array_length(p_changes)>366 then raise exception 'Save no more than 366 date changes at once.'; end if;
+  if jsonb_array_length(p_changes)=0 then return; end if;
+  for v_change in select value from jsonb_array_elements(p_changes) loop
+    v_day := (v_change->>'date')::date; v_status := v_change->>'status';
+    if v_day is null or v_day<v_today or v_day>v_today+730 then raise exception 'Availability can be changed from today through the next two years.'; end if;
+    if exists(select 1 from public.campaign_blocked_dates b where b.blocked_date=v_day) then raise exception 'That date is blocked by the DM. Your existing availability is preserved.'; end if;
+    if v_status='inherit' then delete from public.campaign_availability_overrides where user_id=v_actor.id and available_date=v_day;
+    elsif v_status in ('available','unavailable') then
+      insert into public.campaign_availability_overrides(user_id,available_date,status) values(v_actor.id,v_day,v_status)
+      on conflict(user_id,available_date) do update set status=excluded.status;
+    else raise exception 'Unknown availability state.'; end if;
+  end loop;
+  perform public.touch_app_live_update('availability');
+end $$;
+
+create or replace function public.save_campaign_weekly_availability(p_session_token text, p_weekdays integer[])
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_today date; v_days integer[];
+begin
+  v_actor := public.schedule_actor(p_session_token);
+  perform 1 from public.campaign_schedule_settings where id for update;
+  v_actor := public.schedule_actor(p_session_token);
+  select (now() at time zone s.time_zone)::date into v_today from public.campaign_schedule_settings s where s.id;
+  if p_weekdays is null or cardinality(p_weekdays)>7 or not p_weekdays <@ array[0,1,2,3,4,5,6] or array_position(p_weekdays,null) is not null then raise exception 'Choose weekdays from Sunday through Saturday.'; end if;
+  select coalesce(array_agg(distinct d order by d),array[]::integer[]) into v_days from unnest(p_weekdays) d;
+  if (select r.weekdays from public.campaign_weekly_availability r where r.user_id=v_actor.id and r.effective_from<=v_today order by r.effective_from desc limit 1) is not distinct from v_days then return; end if;
+  insert into public.campaign_weekly_availability(user_id,effective_from,weekdays) values(v_actor.id,v_today,v_days)
+  on conflict(user_id,effective_from) do update set weekdays=excluded.weekdays;
+  perform public.touch_app_live_update('availability');
+end $$;
+
+create or replace function public.save_campaign_schedule_settings(p_session_token text, p_zone text, p_members uuid[])
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_old_zone text;
+begin
+  v_actor := public.schedule_actor(p_session_token,true);
+  select s.time_zone into v_old_zone from public.campaign_schedule_settings s where s.id for update;
+  if not exists(select 1 from pg_catalog.pg_timezone_names z where z.name=p_zone) then raise exception 'Choose a valid IANA time zone.'; end if;
+  if p_members is null or cardinality(p_members)>200 or array_position(p_members,null) is not null
+    or exists(select 1 from unnest(p_members) u where not exists(select 1 from public.profiles p where p.id=u and p.role='player')) then raise exception 'Choose valid player accounts for the campaign roster.'; end if;
+  if p_zone<>v_old_zone and exists(select 1 from public.campaign_scheduled_sessions s where s.status='scheduled' and coalesce(s.ends_at,s.starts_at)>=now()) then
+    raise exception 'Cancel or finish upcoming sessions before changing the campaign time zone.';
+  end if;
+  update public.campaign_schedule_settings set time_zone=p_zone where id;
+  delete from public.campaign_schedule_members where not(user_id=any(p_members));
+  insert into public.campaign_schedule_members(user_id) select distinct u from unnest(p_members) u on conflict do nothing;
+  perform public.touch_app_live_update('availability');
+end $$;
+
+create or replace function public.save_campaign_blocked_dates(p_session_token text, p_changes jsonb)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_today date; v_zone text; v_change jsonb; v_day date;
+begin
+  v_actor := public.schedule_actor(p_session_token,true);
+  select s.time_zone into v_zone from public.campaign_schedule_settings s where s.id for update;
+  v_today := (now() at time zone v_zone)::date;
+  if jsonb_typeof(p_changes) is distinct from 'array' or jsonb_array_length(p_changes)>366 then raise exception 'Block no more than 366 dates at once.'; end if;
+  for v_change in select value from jsonb_array_elements(p_changes) loop
+    v_day := (v_change->>'date')::date;
+    if jsonb_typeof(v_change->'blocked') is distinct from 'boolean' then raise exception 'Specify whether each date is blocked.'; end if;
+    if v_day is null or v_day<v_today or v_day>v_today+730 then raise exception 'Choose a date from today through the next two years.'; end if;
+    if (v_change->>'blocked')::boolean then
+      if exists(select 1 from public.campaign_scheduled_sessions s where s.status='scheduled'
+        and s.starts_at<((v_day+1)::timestamp at time zone v_zone)
+        and coalesce(s.ends_at,s.starts_at+interval '1 minute')>(v_day::timestamp at time zone v_zone)) then
+        raise exception 'Cancel or reschedule the existing session before blocking this date.';
+      end if;
+      insert into public.campaign_blocked_dates(blocked_date,reason) values(v_day,coalesce(v_change->>'reason',''))
+      on conflict(blocked_date) do update set reason=excluded.reason;
+    else delete from public.campaign_blocked_dates where blocked_date=v_day; end if;
+  end loop;
+  perform public.touch_app_live_update('availability');
+end $$;
+
+create or replace function public.save_campaign_session(p_session_token text, p_session_id uuid, p_expected_version integer, p_details jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_zone text; v_old public.campaign_scheduled_sessions; v_session public.campaign_scheduled_sessions;
+  v_day date; v_start timestamptz; v_end timestamptz; v_duration integer; v_title text; v_description text; v_location text; v_changed_time boolean; v_notice text;
+begin
+  v_actor := public.schedule_actor(p_session_token,true);
+  select s.time_zone into v_zone from public.campaign_schedule_settings s where s.id for update;
+  v_day := (p_details->>'date')::date;
+  v_start := public.schedule_local_instant(v_day,p_details->>'time',v_zone,coalesce(p_details->>'fold','earlier'));
+  if v_start<=now() or v_day>(now() at time zone v_zone)::date+730 then raise exception 'Choose a future session within the next two years.'; end if;
+  v_duration := nullif(p_details->>'duration','')::integer;
+  if v_duration is not null and (v_duration<1 or v_duration>1440) then raise exception 'Duration must be between 1 and 1440 minutes.'; end if;
+  v_end := case when v_duration is not null then v_start+make_interval(mins=>v_duration) end;
+  v_title := coalesce(nullif(trim(p_details->>'title'),''),'D&D Session');
+  v_description := coalesce(p_details->>'description',''); v_location := coalesce(trim(p_details->>'location'),'');
+  if exists(select 1 from public.campaign_blocked_dates b where v_start<((b.blocked_date+1)::timestamp at time zone v_zone)
+    and coalesce(v_end,v_start+interval '1 minute')>(b.blocked_date::timestamp at time zone v_zone)) then raise exception 'This session would overlap a DM-blocked date.'; end if;
+  if p_session_id is not null then
+    select * into v_old from public.campaign_scheduled_sessions where id=p_session_id for update;
+    if v_old.id is null then raise exception 'Session not found.'; end if;
+    if v_old.status<>'scheduled' then raise exception 'A cancelled session cannot be edited.'; end if;
+    if v_old.starts_at<=now() then raise exception 'Past sessions cannot be edited.'; end if;
+    if p_expected_version is distinct from v_old.version then raise exception 'This session changed in another window. Reload its details before saving.' using errcode='40001'; end if;
+    if (v_old.title,v_old.starts_at,v_old.ends_at,v_old.description,v_old.location) is not distinct from (v_title,v_start,v_end,v_description,v_location) then return public.schedule_session_json(v_old); end if;
+  end if;
+  if exists(select 1 from public.campaign_scheduled_sessions s where s.status='scheduled' and s.id is distinct from p_session_id
+    and (s.session_date=v_day or s.starts_at<coalesce(v_end,v_start+interval '1 minute') and coalesce(s.ends_at,s.starts_at+interval '1 minute')>v_start)) then
+    raise exception 'Another session is already scheduled on this date or overlaps this time.';
+  end if;
+  if p_session_id is null then
+    insert into public.campaign_scheduled_sessions(title,session_date,starts_at,ends_at,time_zone,description,location,created_by)
+      values(v_title,v_day,v_start,v_end,v_zone,v_description,v_location,v_actor.id) returning * into v_session;
+    v_notice := 'Session scheduled';
+  else
+    v_changed_time := v_old.starts_at is distinct from v_start;
+    update public.campaign_scheduled_sessions set title=v_title, session_date=v_day, starts_at=v_start, ends_at=v_end,
+      time_zone=v_zone,description=v_description,location=v_location,version=version+1,updated_at=now()
+      where id=p_session_id returning * into v_session;
+    if v_changed_time then delete from public.campaign_session_rsvps where session_id=p_session_id; end if;
+    v_notice := case when v_changed_time then 'Session rescheduled' else 'Session details updated' end;
+  end if;
+  insert into public.campaign_notifications(recipient_user_id,title,body,notice_kind,source_type,source_id)
+  select m.user_id,v_notice,v_session.title||E'\n'||to_char(v_start at time zone v_zone,'FMDay, FMMonth DD, YYYY HH24:MI')||' ('||v_zone||')'
+    ||case when coalesce(v_changed_time,false) then E'\nPlease RSVP again for the new time.' else '' end,
+    'notice','campaign_session',v_session.id from public.campaign_schedule_members m;
+  perform public.touch_app_live_update('availability');
+  return public.schedule_session_json(v_session);
+end $$;
+
+create or replace function public.cancel_campaign_session(p_session_token text, p_session_id uuid, p_expected_version integer)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_session public.campaign_scheduled_sessions;
+begin
+  v_actor := public.schedule_actor(p_session_token,true);
+  perform 1 from public.campaign_schedule_settings where id for update;
+  select * into v_session from public.campaign_scheduled_sessions where id=p_session_id for update;
+  if v_session.id is null then raise exception 'Session not found.'; end if;
+  if v_session.version is distinct from p_expected_version then raise exception 'Session changed. Reload before cancelling.' using errcode='40001'; end if;
+  if v_session.status='cancelled' then return; end if;
+  if coalesce(v_session.ends_at,v_session.starts_at)<=now() then raise exception 'Past sessions cannot be cancelled.'; end if;
+  update public.campaign_scheduled_sessions set status='cancelled',version=version+1,updated_at=now() where id=p_session_id;
+  insert into public.campaign_notifications(recipient_user_id,title,body,notice_kind,source_type,source_id)
+    select m.user_id,'Session cancelled',v_session.title,'notice','campaign_session',p_session_id from public.campaign_schedule_members m;
+  perform public.touch_app_live_update('availability');
+end $$;
+
+create or replace function public.save_campaign_rsvp(p_session_token text, p_session_id uuid, p_expected_version integer, p_response text)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_actor public.profiles; v_session public.campaign_scheduled_sessions; v_previous text;
+begin
+  v_actor := public.schedule_actor(p_session_token);
+  perform 1 from public.campaign_schedule_settings where id for update;
+  v_actor := public.schedule_actor(p_session_token);
+  if not exists(select 1 from public.campaign_schedule_members m where m.user_id=v_actor.id) then raise exception 'Only roster players can RSVP.' using errcode='42501'; end if;
+  select * into v_session from public.campaign_scheduled_sessions where id=p_session_id for update;
+  if v_session.id is null or v_session.status<>'scheduled' or v_session.starts_at<=now() then raise exception 'RSVPs are only open before a scheduled session starts.'; end if;
+  if v_session.version is distinct from p_expected_version then raise exception 'The session changed. Reload its time and details before sending your RSVP.' using errcode='40001'; end if;
+  if p_response is null or p_response not in ('attending','maybe','declined') then raise exception 'Choose Attending, Maybe, or Cannot Attend.'; end if;
+  select r.response into v_previous from public.campaign_session_rsvps r where r.session_id=p_session_id and r.user_id=v_actor.id;
+  if v_previous is not distinct from p_response then return; end if;
+  insert into public.campaign_session_rsvps(session_id,user_id,response) values(p_session_id,v_actor.id,p_response)
+    on conflict(session_id,user_id) do update set response=excluded.response;
+  insert into public.campaign_notifications(recipient_user_id,title,body,notice_kind,source_type,source_id)
+    select p.id,'Session RSVP updated',v_actor.display_name||': '||case p_response when 'declined' then 'Cannot attend' else initcap(p_response) end||E'\n'||v_session.title,
+      'notice','campaign_session',p_session_id from public.profiles p where p.role='dm';
+  perform public.touch_app_live_update('availability');
+end $$;
+
+revoke all on function public.schedule_actor(text,boolean), public.schedule_local_instant(date,text,text,text),
+  public.schedule_session_json(public.campaign_scheduled_sessions) from public,anon,authenticated;
+revoke all on function public.get_campaign_schedule(text,date,date,uuid,uuid), public.save_campaign_availability(text,jsonb),
+  public.save_campaign_weekly_availability(text,integer[]), public.save_campaign_schedule_settings(text,text,uuid[]),
+  public.save_campaign_blocked_dates(text,jsonb), public.save_campaign_session(text,uuid,integer,jsonb),
+  public.cancel_campaign_session(text,uuid,integer), public.save_campaign_rsvp(text,uuid,integer,text) from public,anon,authenticated;
+grant execute on function public.get_campaign_schedule(text,date,date,uuid,uuid) to anon,authenticated;
+grant execute on function public.save_campaign_availability(text,jsonb) to anon,authenticated;
+grant execute on function public.save_campaign_weekly_availability(text,integer[]) to anon,authenticated;
+grant execute on function public.save_campaign_schedule_settings(text,text,uuid[]) to anon,authenticated;
+grant execute on function public.save_campaign_blocked_dates(text,jsonb) to anon,authenticated;
+grant execute on function public.save_campaign_session(text,uuid,integer,jsonb) to anon,authenticated;
+grant execute on function public.cancel_campaign_session(text,uuid,integer) to anon,authenticated;
+grant execute on function public.save_campaign_rsvp(text,uuid,integer,text) to anon,authenticated;
+-- AVAILABILITY_AND_SESSIONS_END
+
 commit;

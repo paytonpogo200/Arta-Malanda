@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
-import { BookOpen, Compass, Landmark, LogOut, Map, PawPrint, ScrollText, Settings2, Shield, Swords } from 'lucide-react';
+import { BookOpen, CalendarDays, Compass, Landmark, LogOut, Map, PawPrint, ScrollText, Settings2, Shield, Swords } from 'lucide-react';
 import { DailyRewardsHub } from '@/components/app-shell/DailyRewardsHub';
 import { NotificationHub } from '@/components/app-shell/NotificationHub';
 import type { DashboardStatePayload } from '@/features/dashboard/state';
@@ -9,7 +9,7 @@ import { normalizeDashboardState } from '@/features/dashboard/state';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import type { Profile } from '@/lib/types';
 
-export type DashboardTabId = 'battle' | 'characters' | 'cities' | 'bestiary' | 'world-map' | 'exploration' | 'scroll' | 'assets';
+export type DashboardTabId = 'battle' | 'characters' | 'cities' | 'bestiary' | 'world-map' | 'exploration' | 'availability' | 'scroll' | 'assets';
 
 type DashboardTab = {
   id: DashboardTabId;
@@ -22,6 +22,7 @@ type DashboardShellProps = {
   profile: Profile;
   activeTab: DashboardTabId;
   onTabChange: (tab: DashboardTabId) => void;
+  onSessionOpen: (id: string) => void;
   children: ReactNode;
 };
 
@@ -31,6 +32,7 @@ const PLAYER_TABS: DashboardTab[] = [
   { id: 'cities', label: 'Discovered Cities', icon: Landmark },
   { id: 'bestiary', label: 'Bestiary', icon: PawPrint },
   { id: 'world-map', label: 'World Map', icon: Map },
+  { id: 'availability', label: 'Availability', icon: CalendarDays },
   { id: 'scroll', label: 'Personal Scroll', icon: ScrollText }
 ];
 
@@ -40,6 +42,7 @@ const DM_TABS: DashboardTab[] = [
   { id: 'cities', label: 'Discovered Cities', icon: Landmark },
   { id: 'bestiary', label: 'Bestiary', icon: PawPrint },
   { id: 'world-map', label: 'World Map', icon: Map },
+  { id: 'availability', label: 'Availability', icon: CalendarDays },
   { id: 'exploration', label: 'Exploration', icon: Compass, dmOnly: true },
   { id: 'scroll', label: 'Personal Scroll', icon: ScrollText },
   { id: 'assets', label: 'Update Assets', icon: Settings2, dmOnly: true }
@@ -65,7 +68,7 @@ function useDashboardState() {
         if (
           current.activeBattle === payload.activeBattle &&
           current.activeBattleId === payload.activeBattleId &&
-          current.notifications.length === payload.notifications.length &&
+          JSON.stringify(current.notifications) === JSON.stringify(payload.notifications) &&
           current.dailyRewards.available === payload.dailyRewards.available &&
           current.dailyRewards.today === payload.dailyRewards.today
         ) {
@@ -98,7 +101,7 @@ function useDashboardState() {
   return { state, refresh };
 }
 
-export function DashboardShell({ profile, activeTab, onTabChange, children }: DashboardShellProps) {
+export function DashboardShell({ profile, activeTab, onTabChange, onSessionOpen, children }: DashboardShellProps) {
   const isDm = profile.role === 'dm';
   const tabs = isDm ? DM_TABS : PLAYER_TABS;
   const { state, refresh } = useDashboardState();
@@ -129,7 +132,7 @@ export function DashboardShell({ profile, activeTab, onTabChange, children }: Da
 
           <div className="flex gap-2">
             <DailyRewardsHub profile={profile} available={state.dailyRewards.available} onRefresh={refresh} />
-            <NotificationHub profile={profile} notices={state.notifications} onRefresh={refresh} />
+            <NotificationHub profile={profile} notices={state.notifications} onRefresh={refresh} onSessionOpen={onSessionOpen} />
             <button
               type="button"
               onClick={logout}
@@ -147,17 +150,17 @@ export function DashboardShell({ profile, activeTab, onTabChange, children }: Da
       </section>
 
       <nav className="campaign-nav fixed bottom-0 left-0 right-0 z-50 border-t px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pt-3">
-        <div className={isDm ? 'thin-scrollbar mx-auto flex max-w-6xl gap-1 overflow-x-auto sm:grid sm:grid-cols-8' : 'mx-auto grid max-w-4xl grid-cols-6 gap-1'}>
+        <div className={`thin-scrollbar mx-auto flex max-w-6xl gap-1 overflow-x-auto md:grid ${isDm ? 'md:grid-cols-9' : 'md:grid-cols-7'}`}>
           {tabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
               onClick={() => onTabChange(id)}
-              className={`flex ${isDm ? 'min-w-[4.6rem] sm:min-w-0' : 'min-w-0'} flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[9px] font-black leading-tight transition active:scale-95 sm:flex-row sm:px-3 sm:py-3 sm:text-sm ${
+              className={`flex min-w-[4.75rem] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1.5 text-[10px] font-black leading-tight transition active:scale-95 md:min-w-0 md:px-2 md:py-3 md:text-xs lg:flex-row lg:text-sm ${
                 activeTab === id ? 'bg-[var(--paper)] text-[#141915]' : 'text-[var(--muted)]'
               }`}
             >
-              <Icon size={17} /> {label}
+              <Icon size={17} className="shrink-0" /> <span className="break-words">{label}</span>
             </button>
           ))}
         </div>

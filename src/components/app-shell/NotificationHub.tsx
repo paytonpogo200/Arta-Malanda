@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Bell, Check, Loader2, Megaphone, X } from 'lucide-react';
+import { Bell, CalendarDays, Check, Loader2, Megaphone, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { Button } from '@/components/ui/Button';
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
@@ -13,6 +13,7 @@ type NotificationHubProps = {
   profile: Profile;
   notices: DashboardNotice[];
   onRefresh: () => void;
+  onSessionOpen: (id: string) => void;
 };
 
 function noticeLabel(kind: DashboardNotice['kind']) {
@@ -28,7 +29,7 @@ function cleanNotificationText(value: string) {
     .replace(/\b(\d+)\.0{2,}\b/g, '$1');
 }
 
-export function NotificationHub({ profile, notices, onRefresh }: NotificationHubProps) {
+export function NotificationHub({ profile, notices, onRefresh, onSessionOpen }: NotificationHubProps) {
   const [open, setOpen] = useState(false);
   const [announcing, setAnnouncing] = useState(false);
   const [busyId, setBusyId] = useState('');
@@ -214,6 +215,7 @@ export function NotificationHub({ profile, notices, onRefresh }: NotificationHub
                     </button>
                   </div>
                   {notice.body && <p className="mt-2 whitespace-pre-line text-sm leading-6 text-[var(--muted)]">{cleanNotificationText(notice.body)}</p>}
+                  {notice.sourceType === 'campaign_session' && notice.sourceId && <Button className="mt-3 inline-flex items-center gap-2" onClick={() => { setOpen(false); onSessionOpen(notice.sourceId!); }}><CalendarDays size={16} /> View Session</Button>}
                   {notice.kind === 'trade' && notice.sourceType === 'trade' && notice.sourceId && (
                     <div className="mt-3 grid grid-cols-2 gap-2">
                       <Button variant="teal" onClick={() => respondToTrade(notice.sourceId!, 'accepted')} disabled={busyId.startsWith(notice.sourceId)}>

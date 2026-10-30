@@ -23,3 +23,7 @@ Do not add numbered migration folders or separate data migration files. If schem
 ## Project discipline
 
 See `docs/project-rules.md`.
+
+## Availability and sessions
+
+Calendar selection, recurring availability, DM date blocks, scheduling, and RSVPs use the existing accounts, notifications, and live-update channel. See [the scheduling notes](docs/availability-scheduling.md) for installation, implementation, tests, and production checks.

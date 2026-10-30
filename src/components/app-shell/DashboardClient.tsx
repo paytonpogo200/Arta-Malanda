@@ -1,7 +1,8 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { SessionRequest } from '@/components/availability/AvailabilityPanel';
 import { DashboardShell, type DashboardTabId } from '@/components/app-shell/DashboardShell';
 import { Card } from '@/components/ui/Card';
 import type { Profile } from '@/lib/types';
@@ -14,6 +15,7 @@ const BestiaryPanel = dynamic(() => import('@/components/bestiary/BestiaryPanel'
 const WorldMapPanel = dynamic(() => import('@/components/world-map/WorldMapPanel').then((module) => module.WorldMapPanel), { loading: () => <PanelLoading label="World Map" />, ssr: false });
 const PersonalScrollPanel = dynamic(() => import('@/components/scroll/PersonalScrollPanel').then((module) => module.PersonalScrollPanel), { loading: () => <PanelLoading label="Personal Scroll" />, ssr: false });
 const UpdateAssetsPanel = dynamic(() => import('@/components/assets/UpdateAssetsPanel').then((module) => module.UpdateAssetsPanel), { loading: () => <PanelLoading label="Update Assets" />, ssr: false });
+const AvailabilityPanel = dynamic(() => import('@/components/availability/AvailabilityPanel').then((module) => module.AvailabilityPanel), { loading: () => <PanelLoading label="Availability" />, ssr: false });
 
 function PanelLoading({ label }: { label: string }) {
   return (
@@ -26,10 +28,27 @@ function PanelLoading({ label }: { label: string }) {
 
 export function DashboardClient({ profile }: { profile: Profile }) {
   const [tab, setTab] = useState<DashboardTabId>('characters');
+  const [sessionRequest, setSessionRequest] = useState<SessionRequest | null>(null);
+  const sessionSequence = useRef(0);
   const isDm = profile.role === 'dm';
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get('tab') === 'availability') setTab('availability');
+    const session = query.get('session');
+    if (session && /^[0-9a-f-]{36}$/i.test(session)) { setSessionRequest({ id: session, nonce: ++sessionSequence.current }); setTab('availability'); }
+  }, []);
+  function openSession(id: string) {
+    const url = new URL(window.location.href); url.searchParams.set('tab', 'availability'); url.searchParams.set('session', id);
+    window.history.replaceState(null, '', url);
+    setSessionRequest({ id, nonce: ++sessionSequence.current }); setTab('availability');
+  }
+  function closeSession() {
+    const url = new URL(window.location.href); url.searchParams.delete('session');
+    window.history.replaceState(null, '', url); setSessionRequest(null);
+  }
 
   return (
-    <DashboardShell profile={profile} activeTab={tab} onTabChange={setTab}>
+    <DashboardShell profile={profile} activeTab={tab} onTabChange={setTab} onSessionOpen={openSession}>
       {tab === 'battle' && <BattleRoom profile={profile} />}
       {tab === 'characters' && <CharacterLedger profile={profile} />}
       {tab === 'cities' && <CitiesPanel profile={profile} />}
@@ -38,6 +57,7 @@ export function DashboardClient({ profile }: { profile: Profile }) {
       {tab === 'exploration' && isDm && <ExplorationPanel />}
       {tab === 'scroll' && <PersonalScrollPanel />}
       {tab === 'assets' && isDm && <UpdateAssetsPanel />}
+      {tab === 'availability' && <AvailabilityPanel profile={profile} sessionRequest={sessionRequest} onSessionClose={closeSession} />}
     </DashboardShell>
   );
 }
