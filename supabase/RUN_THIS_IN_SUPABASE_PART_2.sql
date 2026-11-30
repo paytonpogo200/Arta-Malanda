@@ -399,6 +399,7 @@ begin
       document_author,
       document_content,
       document_pages,
+      book_data,
       document_visibility,
       document_editor_user_id,
       is_available,
@@ -421,6 +422,7 @@ begin
       p.document_author,
       p.document_content,
       p.document_pages,
+      p.book_data,
       p.document_visibility,
       p.document_editor_user_id,
       p.is_available,
@@ -616,6 +618,7 @@ begin
     document_author,
     document_content,
     document_pages,
+    book_data,
     document_visibility,
     document_editor_user_id,
     is_available,
@@ -648,16 +651,17 @@ begin
     case when v_kind = 'spell' then greatest(0, coalesce(nullif(v_patch->>'manaCost', '')::int, 0)) else 0 end,
     case when v_kind = 'spell' then greatest(0, coalesce(nullif(v_patch->>'manaCost', '')::int, 0))::text || ' mana' else '' end,
     left(trim(coalesce(v_patch->>'documentAuthor', '')), 160),
-    left(coalesce(v_patch->>'documentContent', ''), 12000),
+    coalesce(v_patch->>'documentContent', ''),
     case
       when v_patch ? 'documentPages' and jsonb_typeof(v_patch->'documentPages') = 'array'
         then (
-          select coalesce(jsonb_agg(left(page.value #>> '{}', 950)), '[]'::jsonb)
-          from jsonb_array_elements(v_patch->'documentPages') as page(value)
+          select coalesce(jsonb_agg(page.value #>> '{}' order by page.ordinality), '[]'::jsonb)
+          from jsonb_array_elements(v_patch->'documentPages') with ordinality page(value,ordinality)
         )
-      when length(trim(coalesce(v_patch->>'documentContent', ''))) > 0 then to_jsonb(array[left(coalesce(v_patch->>'documentContent', ''), 950)])
+      when length(coalesce(v_patch->>'documentContent', '')) > 0 then to_jsonb(array[coalesce(v_patch->>'documentContent', '')])
       else '[]'::jsonb
     end,
+    case when v_patch ? 'bookData' then public.assert_book_data(v_patch->'bookData') else null end,
     case when v_patch ? 'documentVisibility' and v_patch->>'documentVisibility' = 'government' then 'government' else 'for_sale' end,
     nullif(v_patch->>'documentEditorUserId', '')::uuid,
     coalesce((v_patch->>'available')::boolean, true),
@@ -1079,6 +1083,7 @@ begin
     item_potion_property,
     item_potion_quality,
     item_spell_book_form,
+    book_data, document_content, document_pages, document_author, document_visibility,
     is_available,
     display_order
   )
@@ -1095,7 +1100,7 @@ begin
     coalesce(v_catalog.item_key, public.catalog_key_for_name(v_item.item_name)),
     v_section_name,
     public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, 1),
-    v_product_kind,
+    case when v_item.item_type='book' then 'document' else v_product_kind end,
     v_item.is_accessory,
     v_item.is_storage,
     v_item.storage_capacity,
@@ -1109,6 +1114,9 @@ begin
     v_item.potion_property,
     v_item.potion_quality,
     v_item.spell_book_form,
+    v_item.book_data, v_item.item_description,
+    case when v_item.book_data is not null then public.book_plain_pages(v_item.book_data) else to_jsonb(array[v_item.item_description]) end,
+    coalesce(v_item.book_data->>'author',''), 'for_sale',
     true,
     coalesce((select max(display_order) + 10 from public.market_products where vendor_id = p_vendor_id), 10)
   );
@@ -7583,11 +7591,20 @@ begin
       or v_patch ? 'isStorage' or v_patch ? 'isAccessory' or v_patch ? 'storageCapacity'
       or v_patch ? 'modifiers' or v_patch ? 'enchantment' or v_patch ? 'material'
       or v_patch ? 'enhancementCount' or v_patch ? 'isTwoHanded' or v_patch ? 'potionStrength'
-      or v_patch ? 'potionProperty' or v_patch ? 'potionQuality' or v_patch ? 'itemDescription')
+      or v_patch ? 'potionProperty' or v_patch ? 'potionQuality' or v_patch ? 'itemDescription' or v_patch ? 'bookData')
     and v_profile.role <> 'dm'::public.user_role
   then
     raise exception 'Only the Dungeon Master can edit item details.';
   end if;
+
+  if v_patch ? 'bookData' then
+    if public.normalize_item_type(v_item.item_type)<>'book' then raise exception 'Only books can contain book pages.'; end if;
+    if nullif(v_patch->>'expectedBookRevision','')::integer is distinct from v_item.book_revision then raise exception 'This book changed in another window. Your draft has not been saved over it.' using errcode='40001'; end if;
+    perform public.assert_book_data(v_patch->'bookData');
+    v_patch := v_patch || jsonb_build_object('itemDescription',(
+      select string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality)
+      from jsonb_array_elements(public.book_plain_pages(v_patch->'bookData')) with ordinality page(value,ordinality)));
+  elsif v_item.book_data is not null and v_patch ? 'itemDescription' then raise exception 'Use the current book editor to preserve formatting.'; end if;
 
   if v_patch ? 'spellBookForm' and (
     public.normalize_item_type(v_item.item_type) <> 'spell book'
@@ -7622,7 +7639,9 @@ begin
           case when v_patch ? 'type' then public.normalize_item_type(v_patch->>'type') else item_type end,
           (v_patch->>'quantity')::numeric
         ) else quantity end,
-        item_description = case when v_patch ? 'itemDescription' then left(trim(coalesce(v_patch->>'itemDescription', '')), 1500) else item_description end,
+        item_description = case when v_patch ? 'itemDescription' then case when public.normalize_item_type(v_item.item_type)='book' then coalesce(v_patch->>'itemDescription','') else left(trim(coalesce(v_patch->>'itemDescription', '')),1500) end else item_description end,
+        book_data = case when v_patch ? 'bookData' then public.assert_book_data(v_patch->'bookData') else book_data end,
+        book_revision = book_revision + case when v_patch ? 'bookData' or v_item.item_type='book' and v_patch ? 'itemDescription' then 1 else 0 end,
         is_accessory = case when v_patch ? 'isAccessory' then (v_patch->>'isAccessory')::boolean else is_accessory end,
         is_storage = case when v_patch ? 'isStorage' then (v_patch->>'isStorage')::boolean else is_storage end,
         storage_capacity = case when v_patch ? 'storageCapacity' then greatest(0, least(500, (v_patch->>'storageCapacity')::integer)) else storage_capacity end,
@@ -7797,6 +7816,8 @@ as $$
     'id', p_item.id,
     'characterId', p_item.character_id,
     'propertyId', p_item.property_id,
+    'bookData', p_item.book_data,
+    'bookRevision', p_item.book_revision,
     'parentItemId', p_item.parent_item_id,
     'name', p_item.item_name,
     'displayName', p_item.display_name,
@@ -8882,11 +8903,20 @@ declare
   v_parent uuid;
   v_source_mobile_root uuid;
   v_destination_mobile_root uuid;
+  v_book_text text;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
   select * into v_item from public.inventory_items where id = p_item_id;
   if v_item.id is null then raise exception 'Property item not found.'; end if;
   perform public.assert_inventory_item_control(v_profile, v_item, p_actor_character_id);
+  if p_patch ? 'bookData' then
+    if v_profile.role is distinct from 'dm'::public.user_role or v_item.item_type<>'book' then raise exception 'Only the Dungeon Master can edit book details.'; end if;
+    select * into v_item from public.inventory_items where id=p_item_id for update;
+    if nullif(p_patch->>'expectedBookRevision','')::integer is distinct from v_item.book_revision then raise exception 'This book changed in another window. Your draft was not saved over it.' using errcode='40001'; end if;
+    perform public.assert_book_data(p_patch->'bookData');
+    select string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality) into v_book_text
+      from jsonb_array_elements(public.book_plain_pages(p_patch->'bookData')) with ordinality page(value,ordinality);
+  elsif v_item.book_data is not null and p_patch ? 'itemDescription' then raise exception 'Use the current book editor to preserve formatting.'; end if;
   v_slot := coalesce((p_patch->>'slotIndex')::integer, v_item.slot_index);
   v_parent := case when p_patch ? 'parentItemId' then nullif(p_patch->>'parentItemId', '')::uuid else v_item.parent_item_id end;
   if v_slot <> v_item.slot_index or v_parent is distinct from v_item.parent_item_id then
@@ -8901,7 +8931,9 @@ begin
   if v_profile.role = 'dm'::public.user_role then
     update public.inventory_items set
       item_name = case when p_patch ? 'name' then public.normalize_item_name(p_patch->>'name') else item_name end,
-      item_description = case when p_patch ? 'itemDescription' then coalesce(p_patch->>'itemDescription', '') else item_description end,
+      item_description = case when p_patch ? 'bookData' then v_book_text when p_patch ? 'itemDescription' then coalesce(p_patch->>'itemDescription', '') else item_description end,
+      book_data = case when p_patch ? 'bookData' then public.assert_book_data(p_patch->'bookData') else book_data end,
+      book_revision = book_revision + case when p_patch ? 'bookData' or v_item.item_type='book' and p_patch ? 'itemDescription' then 1 else 0 end,
       item_type = case when p_patch ? 'type' then public.normalize_item_type(p_patch->>'type') else item_type end,
       rarity = case when p_patch ? 'rarity' then (p_patch->>'rarity')::public.item_rarity else rarity end,
       quantity = case when p_patch ? 'quantity' then public.assert_valid_item_quantity(item_name, item_type, (p_patch->>'quantity')::numeric) else quantity end,
@@ -9530,13 +9562,13 @@ begin
       item_name, display_name, item_description, item_type, rarity, quantity,
       is_accessory, is_storage, storage_active, storage_capacity, modifiers,
       enchantment, rune_name, material, enhancement_count, is_two_handed,
-      potion_strength, potion_property, potion_quality, spell_book_form
+      potion_strength, potion_property, potion_quality, spell_book_form, book_data
     ) values (
       v_target_character.id, null, null, v_slot, null,
       v_source.item_name, v_source.display_name, v_source.item_description, v_source.item_type, v_source.rarity, v_quantity,
       v_source.is_accessory, false, false, 0, v_source.modifiers,
       v_source.enchantment, v_source.rune_name, v_source.material, v_source.enhancement_count, v_source.is_two_handed,
-      v_source.potion_strength, v_source.potion_property, v_source.potion_quality, v_source.spell_book_form
+      v_source.potion_strength, v_source.potion_property, v_source.potion_quality, v_source.spell_book_form, v_source.book_data
     );
     update public.inventory_items set quantity = quantity - v_quantity, updated_at = now() where id = v_source.id;
   end if;
@@ -10846,6 +10878,73 @@ revoke execute on function public.trading_post_item_snapshot(public.inventory_it
 revoke execute on function public.trading_post_listing_record_to_json(public.trading_post_listings) from public, anon, authenticated;
 revoke execute on function public.trading_post_offer_record_to_json(public.trading_post_offers) from public, anon, authenticated;
 revoke execute on function public.create_trading_post_notification(uuid, text, text, text, uuid, text) from public, anon, authenticated;
+
+-- BOOK_INVENTORY_CREATE_BEGIN
+create or replace function public.create_inventory_book(p_session_token text, p_location jsonb, p_name text, p_rarity text, p_book_data jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_profile public.profiles; v_character public.characters; v_property public.storage_properties;
+  v_mobile public.inventory_items; v_item public.inventory_items;
+  v_character_id uuid; v_property_id uuid; v_parent uuid := nullif(p_location->>'parentItemId','')::uuid;
+  v_text text;
+begin
+  select * into v_profile from public.profile_from_campaign_session(p_session_token);
+  if v_profile.id is null or v_profile.role is distinct from 'dm'::public.user_role then raise exception 'Only the Dungeon Master can create inventory books.'; end if;
+  perform public.assert_book_data(p_book_data);
+  if length(trim(coalesce(p_name,'')))=0 then raise exception 'A book title is required.'; end if;
+  if p_location->>'homeSource'='static' then
+    v_property := public.assert_storage_property_access(v_profile,(p_location->>'homeId')::uuid,nullif(p_location->>'actorCharacterId','')::uuid);
+    if v_property.property_kind is distinct from 'house' then raise exception 'Books belong in house or inventory slots, not stable slots.'; end if;
+    v_property_id := v_property.id;
+  elsif p_location->>'homeSource'='mobile' then
+    select * into v_mobile from public.inventory_items where id=(p_location->>'homeId')::uuid for update;
+    if v_mobile.id is null or public.portable_property_kind(v_mobile.item_name,v_mobile.item_type) is distinct from 'house' then raise exception 'Choose a Wagon Home for this book.'; end if;
+    if not public.mobile_property_accessible(v_profile,v_mobile,nullif(p_location->>'actorCharacterId','')::uuid) then raise exception 'This Wagon Home is not accessible.'; end if;
+    v_character_id := v_mobile.character_id; v_property_id := v_mobile.property_id;
+    v_parent := coalesce(v_parent,v_mobile.id);
+    if v_parent<>v_mobile.id and public.inventory_portable_property_root(v_parent) is distinct from v_mobile.id then raise exception 'Choose a slot inside this Wagon Home.'; end if;
+  else
+    v_character := public.assert_inventory_access(v_profile,(p_location->>'characterId')::uuid,true);
+    v_character_id := v_character.id;
+  end if;
+  select string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality) into v_text
+    from jsonb_array_elements(public.book_plain_pages(p_book_data)) with ordinality page(value,ordinality);
+  insert into public.inventory_items(character_id,property_id,parent_item_id,slot_index,item_name,item_description,item_type,rarity,quantity,book_data)
+    values(v_character_id,v_property_id,v_parent,(p_location->>'slotIndex')::integer,p_name,v_text,'book',p_rarity::public.item_rarity,1,p_book_data)
+    returning * into v_item;
+  return public.inventory_item_record_to_json(v_item);
+end $$;
+revoke all on function public.create_inventory_book(text,jsonb,text,text,jsonb) from public,anon,authenticated;
+grant execute on function public.create_inventory_book(text,jsonb,text,text,jsonb) to anon,authenticated;
+
+-- New entry points deliberately have no old-schema fallback. This keeps a freshly
+-- deployed editor from reaching a pre-update writer that truncates plain text.
+create or replace function public.save_library_book(p_session_token text, p_product_id uuid, p_vendor_id uuid, p_patch jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if not(p_patch ? 'bookData') then raise exception 'Book content is required.'; end if;
+  if p_product_id is null then
+    return public.create_market_product(p_session_token,p_vendor_id,p_patch || jsonb_build_object('kind','document'));
+  end if;
+  return public.update_market_product(p_session_token,p_product_id,p_patch);
+end $$;
+
+create or replace function public.save_inventory_book(p_session_token text, p_item_id uuid, p_actor_character_id uuid, p_patch jsonb)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_item public.inventory_items;
+begin
+  if not(p_patch ? 'bookData') then raise exception 'Book content is required.'; end if;
+  select * into v_item from public.inventory_items where id=p_item_id;
+  if v_item.id is null then raise exception 'Book not found.'; end if;
+  if v_item.property_id is not null or public.inventory_portable_property_root(v_item.id) is not null then
+    return public.update_house_inventory_item_state(p_session_token,p_item_id,p_actor_character_id,p_patch);
+  end if;
+  return public.update_inventory_item_state(p_session_token,p_item_id,p_patch);
+end $$;
+revoke all on function public.save_library_book(text,uuid,uuid,jsonb), public.save_inventory_book(text,uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.save_library_book(text,uuid,uuid,jsonb) to anon,authenticated;
+grant execute on function public.save_inventory_book(text,uuid,uuid,jsonb) to anon,authenticated;
+-- BOOK_INVENTORY_CREATE_END
 
 -- AVAILABILITY_AND_SESSIONS_BEGIN
 -- This installation hosts one campaign. The explicit roster is independent of character count.

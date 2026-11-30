@@ -1,4 +1,5 @@
 import { normalizeCharacter, normalizeProfile } from '@/features/characters/data';
+import { readBookData } from '@/features/books/content';
 import { ITEM_TYPES } from '@/features/inventory/data';
 import type { Character, City, CityConstructionProject, CityConstructionRequirement, ItemCatalogEntry, ItemRarity, ItemType, LoadoutModifiers, MarketProduct, Profile, ShopSection, ShopVendor } from '@/lib/types';
 
@@ -197,6 +198,9 @@ export function normalizeProduct(value: unknown): MarketProduct {
     manaLabel: String(source.manaLabel ?? ''),
     documentAuthor: String(source.documentAuthor ?? ''),
     documentContent: String(source.documentContent ?? ''),
+    bookData: readBookData(source.bookData),
+    bookRevision: Number(source.bookRevision ?? 0),
+    bookCoverColor: typeof source.bookCoverColor === 'string' && /^#[\da-f]{6}$/i.test(source.bookCoverColor) ? source.bookCoverColor : undefined,
     documentPages: rawPages.map(String),
     documentVisibility: source.documentVisibility === 'government' || source.document_visibility === 'government' ? 'government' : 'for_sale',
     documentEditorUserId: source.documentEditorUserId || source.document_editor_user_id ? String(source.documentEditorUserId ?? source.document_editor_user_id) : null,

@@ -148,6 +148,88 @@ alter table public.inventory_items drop constraint if exists inventory_items_vis
 alter table public.inventory_items drop constraint if exists inventory_item_type_valid;
 alter table public.inventory_items drop constraint if exists inventory_items_item_type_valid;
 alter table public.inventory_items add column if not exists spell_book_form int not null default 1;
+alter table public.inventory_items add column if not exists book_data jsonb;
+alter table public.inventory_items add column if not exists book_revision integer not null default 0;
+
+-- BOOK_FORMATTING_BEGIN
+-- Validation never runs a content migration. Legacy text remains text until deliberately saved.
+create or replace function public.validate_book_node(p_node jsonb, p_depth integer default 0)
+returns void language plpgsql immutable set search_path = public, pg_temp as $$
+declare v_type text; v_child jsonb; v_mark jsonb; v_attrs jsonb; v_allowed text[];
+begin
+  if p_depth > 40 or jsonb_typeof(p_node) is distinct from 'object' then raise exception 'Invalid book document structure.'; end if;
+  v_type := p_node->>'type';
+  if v_type is null or v_type not in ('doc','paragraph','heading','bulletList','orderedList','listItem','text','hardBreak')
+    or exists(select 1 from jsonb_object_keys(p_node) k where k not in ('type','text','content','attrs','marks')) then raise exception 'Unsupported book formatting.'; end if;
+  if v_type='text' then
+    if jsonb_typeof(p_node->'text') is distinct from 'string' or p_node ? 'content' then raise exception 'Invalid book text.'; end if;
+  elsif p_node ? 'text' then raise exception 'Text is only allowed in text nodes.'; end if;
+  if p_node ? 'marks' then
+    if v_type<>'text' or jsonb_typeof(p_node->'marks') is distinct from 'array' then raise exception 'Invalid text marks.'; end if;
+    for v_mark in select value from jsonb_array_elements(p_node->'marks') loop
+      if v_mark not in ('{"type":"bold"}'::jsonb,'{"type":"italic"}'::jsonb,'{"type":"underline"}'::jsonb) then raise exception 'Unsupported text mark.'; end if;
+    end loop;
+  end if;
+  v_attrs := coalesce(p_node->'attrs','{}'::jsonb);
+  if jsonb_typeof(v_attrs) is distinct from 'object' then raise exception 'Invalid book attributes.'; end if;
+  v_allowed := case v_type when 'heading' then array['level','textAlign'] when 'paragraph' then array['textAlign'] when 'orderedList' then array['start','type'] else array[]::text[] end;
+  if exists(select 1 from jsonb_object_keys(v_attrs) k where not(k=any(v_allowed))) then raise exception 'Unsupported book attribute.'; end if;
+  if v_attrs ? 'textAlign' and (jsonb_typeof(v_attrs->'textAlign')<>'string' or v_attrs->>'textAlign' not in ('left','center','right','justify')) then raise exception 'Invalid book alignment.'; end if;
+  if v_type='heading' and (v_attrs->>'level' is null or v_attrs->>'level' not in ('1','2','3')) then raise exception 'Choose heading 1, 2, or 3.'; end if;
+  if v_attrs ? 'start' and (v_attrs->>'start' !~ '^[0-9]{1,6}$' or (v_attrs->>'start')::integer<1) then raise exception 'Invalid list numbering.'; end if;
+  if v_attrs ? 'type' and v_attrs->'type'<>'null'::jsonb then raise exception 'Unsupported list type.'; end if;
+  if p_node ? 'content' and (jsonb_typeof(p_node->'content') is distinct from 'array' or v_type in ('text','hardBreak')) then raise exception 'Invalid book child nodes.'; end if;
+  for v_child in select value from jsonb_array_elements(coalesce(p_node->'content','[]'::jsonb)) loop
+    if (v_type in ('paragraph','heading') and v_child->>'type' not in ('text','hardBreak'))
+      or (v_type in ('bulletList','orderedList') and v_child->>'type'<>'listItem')
+      or (v_type in ('doc','listItem') and v_child->>'type' not in ('paragraph','heading','bulletList','orderedList')) then raise exception 'Invalid book nesting.'; end if;
+    perform public.validate_book_node(v_child,p_depth+1);
+  end loop;
+end $$;
+
+create or replace function public.assert_book_data(p_book jsonb)
+returns jsonb language plpgsql immutable set search_path = public, pg_temp as $$
+declare v_page jsonb;
+begin
+  if jsonb_typeof(p_book) is distinct from 'object' or p_book->>'version' is distinct from '1'
+    or coalesce(p_book->>'coverColor','') !~ '^#[0-9a-fA-F]{6}$'
+    or jsonb_typeof(p_book->'pages') is distinct from 'array'
+    or octet_length(p_book::text)>4194304
+    or exists(select 1 from jsonb_object_keys(p_book) k where k not in ('version','coverColor','pages','author')) then raise exception 'Invalid book metadata or book exceeds the 4 MB editing limit.'; end if;
+  if jsonb_array_length(p_book->'pages') not between 1 and 500 then raise exception 'Books must have between 1 and 500 authored pages. No content was saved.'; end if;
+  if p_book ? 'author' and (jsonb_typeof(p_book->'author')<>'string' or length(p_book->>'author')>160) then raise exception 'Invalid book author.'; end if;
+  for v_page in select value from jsonb_array_elements(p_book->'pages') loop
+    if jsonb_typeof(v_page) is distinct from 'object' then raise exception 'Invalid book page.'; end if;
+    if v_page->>'kind'='plain' then
+      if jsonb_typeof(v_page->'text') is distinct from 'string' or exists(select 1 from jsonb_object_keys(v_page) k where k not in ('kind','text')) then raise exception 'Invalid plain page.'; end if;
+    elsif v_page->>'kind'='rich' then
+      if v_page->'doc'->>'type' is distinct from 'doc' or exists(select 1 from jsonb_object_keys(v_page) k where k not in ('kind','doc','newline')) then raise exception 'Invalid formatted page.'; end if;
+      if v_page ? 'newline' and v_page->>'newline' not in (E'\n',E'\r\n') then raise exception 'Invalid page line endings.'; end if;
+      perform public.validate_book_node(v_page->'doc');
+    else raise exception 'Unknown book page format.'; end if;
+  end loop;
+  return p_book;
+end $$;
+
+create or replace function public.book_node_plain_text(p_node jsonb)
+returns text language plpgsql immutable set search_path = public, pg_temp as $$
+declare v_result text;
+begin
+  if p_node->>'type'='text' then return coalesce(p_node->>'text',''); end if;
+  if p_node->>'type'='hardBreak' then return E'\n'; end if;
+  select coalesce(string_agg(public.book_node_plain_text(child.value),case when p_node->>'type' in ('doc','listItem','bulletList','orderedList') then E'\n' else '' end order by child.ordinality),'') into v_result
+    from jsonb_array_elements(coalesce(p_node->'content','[]'::jsonb)) with ordinality child(value,ordinality);
+  return v_result;
+end $$;
+
+create or replace function public.book_plain_pages(p_book jsonb)
+returns jsonb language sql immutable set search_path = public, pg_temp as $$
+  select jsonb_agg(case when page.value->>'kind'='plain' then page.value->>'text'
+    else replace(public.book_node_plain_text(page.value->'doc'),E'\n',coalesce(page.value->>'newline',E'\n')) end order by page.ordinality)
+  from jsonb_array_elements(p_book->'pages') with ordinality page(value,ordinality)
+$$;
+revoke all on function public.validate_book_node(jsonb,integer), public.assert_book_data(jsonb), public.book_node_plain_text(jsonb), public.book_plain_pages(jsonb) from public,anon,authenticated;
+-- BOOK_FORMATTING_END
 alter table public.inventory_items drop constraint if exists inventory_items_spell_book_form_check;
 alter table public.inventory_items add constraint inventory_items_spell_book_form_check check (spell_book_form in (1, 2));
 alter table public.inventory_items add constraint inventory_items_visible_or_storage_slot_check
@@ -2777,6 +2859,8 @@ as $$
     'name', p_item.item_name,
     'displayName', p_item.display_name,
     'itemDescription', p_item.item_description,
+    'bookData', p_item.book_data,
+    'bookRevision', p_item.book_revision,
     'type', p_item.item_type,
     'rarity', p_item.rarity,
     'quantity', p_item.quantity,
@@ -8286,6 +8370,8 @@ alter table public.market_products
   add column if not exists document_author text not null default '',
   add column if not exists document_content text not null default '',
   add column if not exists document_pages jsonb not null default '[]'::jsonb,
+  add column if not exists book_data jsonb,
+  add column if not exists book_revision integer not null default 0,
   add column if not exists document_visibility text not null default 'for_sale',
   add column if not exists document_editor_user_id uuid references public.profiles(id) on delete set null,
   add column if not exists mana_cost int not null default 0 check (mana_cost >= 0),
@@ -9067,6 +9153,9 @@ as $$
     'documentAuthor', p_product.document_author,
     'documentContent', case when p_product.product_kind = 'document' and p_product.document_visibility <> 'government' and not coalesce(p_is_dm, false) then '' else p_product.document_content end,
     'documentPages', case when p_product.product_kind = 'document' and p_product.document_visibility <> 'government' and not coalesce(p_is_dm, false) then '[]'::jsonb else coalesce(p_product.document_pages, '[]'::jsonb) end,
+    'bookData', case when p_product.product_kind = 'document' and p_product.document_visibility <> 'government' and not coalesce(p_is_dm, false) then null else p_product.book_data end,
+    'bookRevision', p_product.book_revision,
+    'bookCoverColor', coalesce(p_product.book_data->>'coverColor','#5b3118'),
     'documentVisibility', p_product.document_visibility,
     'documentEditorUserId', p_product.document_editor_user_id,
     'boardedOwnerUserId', p_product.boarded_owner_user_id,
@@ -9485,12 +9574,6 @@ where s.vendor_id = v.id
   );
 
 update public.market_products
-set document_pages = to_jsonb(array[document_content])
-where product_kind = 'document'
-  and jsonb_array_length(coalesce(document_pages, '[]'::jsonb)) = 0
-  and length(trim(coalesce(document_content, ''))) > 0;
-
-update public.market_products
 set document_visibility = case
   when lower(coalesce(shop_section, '')) = 'government' then 'government'
   else 'for_sale'
@@ -9676,7 +9759,7 @@ begin
 
   v_character := public.assert_inventory_access(v_profile, p_character_id, false);
 
-  select * into v_product from public.market_products where id = p_product_id;
+  select * into v_product from public.market_products where id = p_product_id for update;
   if v_product.id is null or not v_product.is_available then
     raise exception 'That item is not available.';
   end if;
@@ -9874,6 +9957,13 @@ begin
       raise exception 'Display books can be read in the library, not purchased.';
     end if;
 
+    -- A purchased copy receives the exact authored leaves, not a truncated description.
+    v_product.book_data := coalesce(v_product.book_data,jsonb_build_object(
+      'version',1,'coverColor','#5b3118','author',v_product.document_author,
+      'pages',(select jsonb_agg(jsonb_build_object('kind','plain','text',page.value #>> '{}') order by page.ordinality)
+        from jsonb_array_elements(case when jsonb_array_length(v_product.document_pages)>0 then v_product.document_pages else to_jsonb(array[v_product.document_content]) end) with ordinality page(value,ordinality))
+    ));
+
     v_quantity := 1;
     if v_product.stock_quantity is not null and v_product.stock_quantity < 1 then
       raise exception 'That book is no longer on the shelf.';
@@ -9918,10 +10008,8 @@ begin
       null,
       v_slot,
       v_item_name,
-      left(trim(concat_ws(E'\n\n', nullif(v_product.document_author, ''), coalesce(nullif(v_product.document_content, ''), (
-        select string_agg(page.value #>> '{}', E'\n\n--- page ---\n\n')
-        from jsonb_array_elements(coalesce(v_product.document_pages, '[]'::jsonb)) as page(value)
-      )))), 12000),
+      (select string_agg(page.value #>> '{}', E'\n\n--- page ---\n\n' order by page.ordinality)
+        from jsonb_array_elements(public.book_plain_pages(v_product.book_data)) with ordinality page(value,ordinality)),
       'book',
       v_product.rarity,
       1,
@@ -9935,7 +10023,8 @@ begin
       null,
       null,
       null
-    );
+    ) returning * into v_item;
+    update public.inventory_items set book_data=v_product.book_data where id=v_item.id;
 
     perform public.set_wallet_from_currency_value(v_character.id, v_product.currency_system_key, v_wallet - v_cost);
     perform public.credit_character_wallet_value(v_vendor.payout_character_id, v_product.currency_system_key, v_cost);
@@ -10235,7 +10324,7 @@ begin
 
   select * into v_product
   from public.market_products
-  where id = p_product_id;
+  where id = p_product_id for update;
 
   if v_product.id is null then
     raise exception 'Shop product not found.';
@@ -10266,13 +10355,29 @@ begin
     v_patch := jsonb_strip_nulls(jsonb_build_object(
       'documentAuthor', v_patch->'documentAuthor',
       'documentContent', v_patch->'documentContent',
-      'documentPages', v_patch->'documentPages'
+      'documentPages', v_patch->'documentPages',
+      'bookData', v_patch->'bookData',
+      'expectedBookRevision', v_patch->'expectedBookRevision'
     ));
   elsif v_can_price_stable and not v_can_manage then
     v_patch := jsonb_strip_nulls(jsonb_build_object(
       'priceCoin', v_patch->'priceCoin',
       'currencySystemKey', 'common'
     ));
+  end if;
+
+  if v_patch ? 'bookData' then
+    if v_product.product_kind<>'document' then raise exception 'Only library books can have book pages.'; end if;
+    if nullif(v_patch->>'expectedBookRevision','')::integer is distinct from v_product.book_revision then
+      raise exception 'This book changed in another window. Your draft is still available; reload the saved book before retrying.' using errcode='40001';
+    end if;
+    perform public.assert_book_data(v_patch->'bookData');
+    v_patch := v_patch || jsonb_build_object('documentPages',public.book_plain_pages(v_patch->'bookData'));
+    v_patch := v_patch || jsonb_build_object('documentContent',(
+      select string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality)
+      from jsonb_array_elements(v_patch->'documentPages') with ordinality page(value,ordinality)));
+  elsif v_product.book_data is not null and (v_patch ? 'documentContent' or v_patch ? 'documentPages') then
+    raise exception 'Use the current book editor to preserve this book formatting.';
   end if;
 
   if v_vendor.blueprint_type = 'stable' then
@@ -10335,15 +10440,17 @@ begin
       else mana_label
     end,
     document_author = case when v_patch ? 'documentAuthor' then left(trim(coalesce(v_patch->>'documentAuthor', '')), 160) else document_author end,
-    document_content = case when v_patch ? 'documentContent' then left(coalesce(v_patch->>'documentContent', ''), 12000) else document_content end,
+    document_content = case when v_patch ? 'documentContent' then coalesce(v_patch->>'documentContent', '') else document_content end,
     document_pages = case
       when v_patch ? 'documentPages' and jsonb_typeof(v_patch->'documentPages') = 'array'
         then (
-          select coalesce(jsonb_agg(left(page.value #>> '{}', 950)), '[]'::jsonb)
-          from jsonb_array_elements(v_patch->'documentPages') as page(value)
+          select coalesce(jsonb_agg(page.value #>> '{}' order by page.ordinality), '[]'::jsonb)
+          from jsonb_array_elements(v_patch->'documentPages') with ordinality page(value,ordinality)
         )
       else document_pages
     end,
+    book_data = case when v_patch ? 'bookData' then public.assert_book_data(v_patch->'bookData') else book_data end,
+    book_revision = book_revision + case when v_patch ? 'bookData' or v_patch ? 'documentContent' or v_patch ? 'documentPages' or v_patch ? 'documentAuthor' then 1 else 0 end,
     document_visibility = case
       when v_patch ? 'documentVisibility' and v_patch->>'documentVisibility' = 'government' then 'government'
       when v_patch ? 'documentVisibility' then 'for_sale'

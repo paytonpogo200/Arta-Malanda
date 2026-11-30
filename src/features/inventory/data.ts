@@ -1,4 +1,5 @@
 import type { CurrencyUnit, InventoryItem, ItemRarity, ItemType, LoadoutModifiers, LoadoutSlot, WalletBalance } from '@/lib/types';
+import { readBookData } from '@/features/books/content';
 
 export type CharacterInventoryPayload = {
   items: InventoryItem[];
@@ -65,6 +66,8 @@ export function normalizeInventoryItem(value: unknown): InventoryItem {
     name: String(source.name ?? 'Unknown item'),
     displayName: source.displayName ? String(source.displayName) : undefined,
     itemDescription: source.itemDescription ? String(source.itemDescription) : undefined,
+    bookData: readBookData(source.bookData),
+    bookRevision: numberFrom(source.bookRevision),
     type: normalizeItemType(source.type),
     rarity: normalizeRarity(source.rarity),
     quantity: Math.max(0.5, numberFrom(source.quantity, 1)),

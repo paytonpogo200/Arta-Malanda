@@ -1793,6 +1793,7 @@ export function InventoryPanel({
           setModal(null);
           setBookSpread(0);
         }}>
+          {error && (modal.item?.type==='book' || draft.type==='book') && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
           {modal.item ? (
             <div className="space-y-3">
               <div className={`rarity-card rounded-2xl border p-3 ${rarityClass(modal.item.rarity)} ${spellBookVisualClass(modal.item)} ${modal.item.enchantment ? 'inventory-enchanted' : ''} ${itemHasEnhancementVisual(modal.item) ? 'inventory-enhanced' : ''}`}>
@@ -1821,6 +1822,8 @@ export function InventoryPanel({
                         <BookReader
                           title={modal.item.displayName || modal.item.name}
                           pages={pagesFromBookContent(modal.item.itemDescription ?? '')}
+                          bookData={modal.item.bookData}
+                          author={modal.item.bookData?.author}
                           label={`${modal.item.rarity} Book`}
                           spreadIndex={bookSpread}
                           onSpreadChange={setBookSpread}

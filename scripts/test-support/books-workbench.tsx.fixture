@@ -1,0 +1,26 @@
+'use client';
+import { useEffect,useState } from 'react';
+import { BookEditor } from '@/components/books/BookEditor';
+import { BookReader } from '@/components/books/BookReader';
+import { resolveBook,type BookData } from '@/features/books/content';
+import type { MarketProduct } from '@/lib/types';
+export default function Workbench() {
+  const [books,setBooks]=useState<MarketProduct[]>([]);const [selected,setSelected]=useState(0);
+  const [draft,setDraft]=useState<BookData | null>(null);const [editing,setEditing]=useState(false);const [spread,setSpread]=useState(0);
+  const [status,setStatus]=useState(''); const [busy,setBusy]=useState(false);
+  useEffect(()=>{ void fetch('/api/cities').then(r=>r.json()).then(data=>setBooks(data.vendors[0].products)); },[]);
+  const book=books[selected];
+  if(!book)return <main>Loading test fixture</main>;
+  async function save() {
+    setBusy(true);setStatus('Saving');
+    try {
+      const response=await fetch(`/api/cities/products/${book.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({bookData:draft,expectedBookRevision:book.bookRevision})});
+      const result=await response.json();if(!response.ok)throw new Error(result.error);
+      setBooks(result.vendors[0].products);setStatus('Saved');setEditing(false);setSpread(0);
+      localStorage.removeItem(`book-browser:${book.id}`);
+    }catch(error){setStatus(error instanceof Error ? error.message : 'Save failed');}finally{setBusy(false);}
+  }
+  return <main className="mx-auto max-w-5xl p-4 pb-32"><header className="mb-5 flex flex-wrap gap-3"><label>Fixture book<select aria-label="Fixture book" value={selected} onChange={e=>{setSelected(Number(e.target.value));setEditing(false);setDraft(null);setSpread(0);}}>{books.map((entry,index)=><option key={entry.id} value={index}>{entry.name}</option>)}</select></label><button type="button" onClick={()=>{setDraft(resolveBook(book.bookData,book.documentPages));setEditing(true);}}>Edit Book</button><span role="status">{status}</span></header>
+    {editing && draft ? <><BookEditor key={book.id} value={draft} onChange={setDraft} draftKey={`book-browser:${book.id}`} /><button type="button" className="button mt-4" disabled={busy} onClick={()=>void save()}>Save Book</button></> : <BookReader title={book.name} author={book.documentAuthor} pages={book.documentPages} bookData={book.bookData} spreadIndex={spread} onSpreadChange={setSpread} />}
+  </main>;
+}

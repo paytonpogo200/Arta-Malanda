@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { ChevronDown, ChevronUp, Home, Loader2, Lock, PawPrint, RefreshCw, Settings, Trash2, Unlock } from 'lucide-react';
 import { EMPTY_ITEM_DRAFT, ItemEditorFields, draftFromInventoryItem, itemDraftPayload, type ItemDraft } from '@/components/inventory/ItemEditorFields';
 import { InventorySlot } from '@/components/inventory/InventorySlot';
+import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { SelectField, TextField } from '@/components/ui/Field';
@@ -200,6 +201,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
   const [error, setError] = useState('');
   const [targetSlot, setTargetSlot] = useState<string | null>(null);
   const [itemModal, setItemModal] = useState<{ home: House; slot: number; parentItemId: string | null; item?: InventoryItem } | null>(null);
+  const [bookSpread,setBookSpread] = useState(0);
   const [itemDraft, setItemDraft] = useState<ItemDraft>(EMPTY_ITEM_DRAFT);
   const [dropQuantity, setDropQuantity] = useState(1);
   const [spells, setSpells] = useState<Spell[]>([]);
@@ -387,7 +389,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
   function openItem(home: House, slot: number, parentItemId: string | null, item?: InventoryItem) {
     if (!item && !canAdd) return;
     setSelectedHomeKey(`${home.source}:${home.id}`);
-    setItemModal({ home, slot, parentItemId, item });
+    setBookSpread(0); setItemModal({ home, slot, parentItemId, item });
     setItemDraft(item ? draftFromInventoryItem(item) : EMPTY_ITEM_DRAFT);
     setDropQuantity(item?.quantity ?? 1);
     setEnhanceOpen(false);
@@ -895,7 +897,8 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
       )}
 
       {itemModal && (
-        <Modal title={itemModal.item ? (itemModal.item.displayName || itemModal.item.name) : 'Add house item'} onClose={() => setItemModal(null)}>
+        <Modal size={itemModal.item?.type==='book' ? 'wide' : 'default'} title={itemModal.item ? (itemModal.item.displayName || itemModal.item.name) : 'Add house item'} onClose={() => setItemModal(null)}>
+          {error && (itemModal.item?.type==='book' || itemDraft.type==='book') && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
           {itemModal.item?.type === 'pet' && (
             <div className="mb-3 space-y-3">
               <div className="rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm">
@@ -919,6 +922,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
           )}
           {itemModal.item ? (
             <div className="space-y-3">
+              {itemModal.item.type==='book' && <BookReader title={itemModal.item.displayName || itemModal.item.name} author={itemModal.item.bookData?.author} pages={pagesFromBookContent(itemModal.item.itemDescription ?? '')} bookData={itemModal.item.bookData} spreadIndex={bookSpread} onSpreadChange={setBookSpread} />}
               <div className="rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm text-[var(--muted)]">
                 <p>{itemModal.item.type} · {itemModal.item.rarity} · Quantity {itemModal.item.quantity}</p>
                 {itemModal.item.isAccessory && <p className="mt-1 font-black uppercase tracking-wide text-[var(--brass)]">Accessory</p>}

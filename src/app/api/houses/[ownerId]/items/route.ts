@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { normalizeInventoryItem } from '@/features/inventory/data';
 import { createAuthDatabaseClient } from '@/lib/auth/database';
 import { readSessionToken } from '@/lib/auth/session';
+import { bookWriteError } from '@/lib/books/database';
 
 export async function POST(request: NextRequest, context: { params: Promise<{ ownerId: string }> }) {
   try {
@@ -13,7 +14,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ow
     const supabase = createAuthDatabaseClient();
     if (!supabase) return NextResponse.json({ error: 'The campaign database is not connected yet.' }, { status: 503 });
 
-    const { data, error } = await supabase.rpc('add_home_inventory_item', {
+    const { data, error } = body.type === 'book' && body.bookData ? await supabase.rpc('create_inventory_book', {
+      p_session_token: token,p_location: { homeSource: 'static',homeId: body.homeId,actorCharacterId: body.actorCharacterId,parentItemId: body.parentItemId || null,slotIndex: Number(body.slotIndex ?? 0) },
+      p_name: String(body.name ?? ''),p_rarity: String(body.rarity ?? 'Common'),p_book_data: body.bookData
+    }) : await supabase.rpc('add_home_inventory_item', {
       p_session_token: token,
       p_owner_user_id: ownerId,
       p_home_id: body.homeId || null,
@@ -38,7 +42,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ow
       p_is_accessory: Boolean(body.isAccessory)
     });
 
-    if (error) return NextResponse.json({ error: error.message, code: error.code, details: error.details, hint: error.hint }, { status: 400 });
+    if (error) return NextResponse.json({ error: bookWriteError(error,body.bookData), code: error.code, details: error.details, hint: error.hint }, { status: 400 });
     return NextResponse.json({ item: normalizeInventoryItem(data) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'House item could not be added.' }, { status: 500 });

@@ -171,6 +171,8 @@ export type LoadoutSlot =
   | 'accessory-4';
 
 export type InventoryItem = {
+  bookData?: import('@/features/books/content').BookData | null;
+  bookRevision?: number;
   id: string;
   characterId: string;
   propertyId: string | null;
@@ -296,6 +298,9 @@ export type CityConstructionProject = {
 };
 
 export type MarketProduct = {
+  bookCoverColor?: string;
+  bookData?: import('@/features/books/content').BookData | null;
+  bookRevision?: number;
   id: string;
   vendorId: string;
   key: string;

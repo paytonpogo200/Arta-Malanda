@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { normalizeInventoryItem } from '@/features/inventory/data';
 import { createAuthDatabaseClient } from '@/lib/auth/database';
 import { readSessionToken } from '@/lib/auth/session';
+import { bookWriteError } from '@/lib/books/database';
 
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
@@ -11,7 +12,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const body = await request.json().catch(() => ({}));
     const supabase = createAuthDatabaseClient();
     if (!supabase) return NextResponse.json({ error: 'The campaign database is not connected yet.' }, { status: 503 });
-    const { data, error } = await supabase.rpc('add_mobile_home_inventory_item', {
+    const { data, error } = body.type === 'book' && body.bookData ? await supabase.rpc('create_inventory_book', {
+      p_session_token: token,p_location: { homeSource: 'mobile',homeId: id,actorCharacterId: body.actorCharacterId,parentItemId: body.parentItemId || null,slotIndex: Number(body.slotIndex ?? 0) },
+      p_name: String(body.name ?? ''),p_rarity: String(body.rarity ?? 'Common'),p_book_data: body.bookData
+    }) : await supabase.rpc('add_mobile_home_inventory_item', {
       p_session_token: token,
       p_mobile_home_id: id,
       p_actor_character_id: body.actorCharacterId || null,
@@ -34,7 +38,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       p_item_description: body.itemDescription ? String(body.itemDescription) : null,
       p_is_accessory: Boolean(body.isAccessory)
     });
-    if (error) return NextResponse.json({ error: error.message, code: error.code, details: error.details, hint: error.hint }, { status: 400 });
+    if (error) return NextResponse.json({ error: bookWriteError(error,body.bookData), code: error.code, details: error.details, hint: error.hint }, { status: 400 });
     return NextResponse.json({ item: normalizeInventoryItem(data) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Mobile home item could not be added.' }, { status: 500 });
@@ -49,13 +53,15 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     const patch = await request.json().catch(() => ({}));
     const supabase = createAuthDatabaseClient();
     if (!supabase) return NextResponse.json({ error: 'The campaign database is not connected yet.' }, { status: 503 });
-    const { data, error } = await supabase.rpc('update_mobile_home_item_state', {
+    const { data, error } = patch.bookData ? await supabase.rpc('save_inventory_book', {
+      p_session_token: token,p_item_id: id,p_actor_character_id: patch.actorCharacterId || null,p_patch: patch
+    }) : await supabase.rpc('update_mobile_home_item_state', {
       p_session_token: token,
       p_item_id: id,
       p_actor_character_id: patch.actorCharacterId || null,
       p_patch: patch
     });
-    if (error) return NextResponse.json({ error: error.message, code: error.code, details: error.details, hint: error.hint }, { status: 400 });
+    if (error) return NextResponse.json({ error: bookWriteError(error,patch.bookData), code: error.code, details: error.details, hint: error.hint }, { status: 400 });
     return NextResponse.json({ item: normalizeInventoryItem(data) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Mobile home item could not be changed.' }, { status: 500 });

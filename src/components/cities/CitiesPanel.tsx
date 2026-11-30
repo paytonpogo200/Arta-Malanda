@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, Handshake, Hammer, Lock, PackageCheck, PawPrint, Pencil, Plus, RefreshCw, Search, Settings, ShoppingBag, Sparkles, Star, Store, Trash2, Unlock, Users, WandSparkles, X } from 'lucide-react';
 import { TradingPostPanel } from '@/components/cities/TradingPostPanel';
-import { BookReader, BOOK_PAGE_MAX_CHARS, bookContentFromPages, pagesFromBookContent } from '@/components/books/BookReader';
+import { BookReader, bookContentFromPages, pagesFromBookContent } from '@/components/books/BookReader';
+import dynamic from 'next/dynamic';
+import { bookPagesText, clearBookDraft, coverStyle, resolveBook, type BookData } from '@/features/books/content';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { Button } from '@/components/ui/Button';
 import { Card, SoftCard } from '@/components/ui/Card';
@@ -23,8 +25,11 @@ import { spellTypeClass, spellTypeFromProductSection, spellTypes } from '@/lib/u
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type City, type CityConstructionProject, type CityConstructionRequirement, type InventoryItem, type ItemCatalogEntry, type ItemRarity, type ItemType, type MarketProduct, type Profile, type ShopSection, type ShopVendor, type Spell, type WalletBalance } from '@/lib/types';
 
 const EMPTY_PAYLOAD: CitiesPayload = { profiles: [], characters: [], cities: [], vendors: [], constructionProjects: [] };
+const BookEditor = dynamic(() => import('@/components/books/BookEditor').then((module) => module.BookEditor), { ssr: false });
 
 type ProductDraft = {
+  bookData?: BookData | null;
+  expectedBookRevision?: number;
   name: string;
   description: string;
   type: ItemType;
@@ -249,6 +254,8 @@ const ENHANCEMENT_OPTIONS = ATTRIBUTE_KEYS.map((key) => ({ key, label: ATTRIBUTE
 
 function productToDraft(product: MarketProduct): ProductDraft {
   return {
+    bookData: product.bookData,
+    expectedBookRevision: product.bookRevision ?? 0,
     name: product.name,
     description: product.description,
     type: product.type,
@@ -2003,8 +2010,9 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
           section: productDraft.section || defaultSectionForBlueprint('stable')
         }
       : productDraft;
-    const draftToSave = stableDraft.kind === 'document'
-      ? { ...stableDraft, documentContent: documentContentFromPages(stableDraft.documentPages) }
+    const bookData = stableDraft.kind === 'document' ? { ...resolveBook(stableDraft.bookData,stableDraft.documentPages),author: stableDraft.documentAuthor } : null;
+    const draftToSave = bookData
+      ? { ...stableDraft, bookData, documentPages: bookPagesText(bookData), documentContent: documentContentFromPages(bookPagesText(bookData)) }
       : stableDraft;
     if (productEditorVendor && isStableVendor(productEditorVendor) && draftToSave.kind !== 'document') {
       const section = sectionRecordsForVendor(productEditorVendor).find((entry) => entry.name === draftToSave.section) ?? null;
@@ -2023,6 +2031,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
           body: JSON.stringify({ ...draftToSave, vendorId: creatingProductForVendor.id })
         }), 'Shop item could not be added.');
         setCreatingProductForVendor(null);
+        if (productDraft.kind === 'document') clearBookDraft(`arta:book:${profile.id}:${creatingProductForVendor.id}:new`);
         setProductDraft(null);
       } catch (createError) {
         setError(createError instanceof Error ? createError.message : 'Shop item could not be added.');
@@ -2034,6 +2043,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
     if (editProduct) {
       const saved = await patchProduct(editProduct, draftToSave);
       if (saved) {
+        if (productDraft.kind === 'document') clearBookDraft(`arta:book:${profile.id}:${editProduct.id}`);
         setEditProduct(null);
         setProductDraft(null);
       }
@@ -2494,11 +2504,12 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
               )}
               {selectedProduct.kind === 'document' && (
                 <div className="mt-3 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm leading-6 text-[var(--paper)]">
-                  {selectedProduct.documentVisibility === 'government' || selectedProduct.documentContent ? (
+                  {selectedProduct.documentVisibility === 'government' || selectedProduct.documentContent || selectedProduct.documentPages.length || selectedProduct.bookData ? (
                     <BookReader
                       title={selectedProduct.name}
                       author={selectedProduct.documentAuthor}
                       pages={selectedProduct.documentPages.length ? selectedProduct.documentPages : pagesFromDocumentContent(selectedProduct.documentContent)}
+                      bookData={selectedProduct.bookData}
                       label={selectedProduct.documentVisibility === 'government' ? 'Display Book' : 'Book For Sale'}
                       spreadIndex={bookPage}
                       onSpreadChange={setBookPage}
@@ -3487,7 +3498,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                         </div>
                       </div>
                     )}
-                    <BookPageEditor draft={productDraft} onChange={setProductDraft} />
+                    <BookPageEditor draft={productDraft} onChange={setProductDraft} draftKey={`arta:book:${profile.id}:${editProduct?.id ?? `${creatingProductForVendor?.id}:new`}`} />
                   </>
                 ) : (
                   <div className="grid gap-4">
@@ -3530,10 +3541,11 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                     </div>
                   </div>
                 )}
+                {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
                 <div className="grid gap-2 sm:grid-cols-2">
                   {!editProduct && bookPublishStep && <Button type="button" variant="secondary" onClick={() => setBookPublishStep(false)}>Back to writing</Button>}
                   <Button variant="primary" className={!editProduct && bookPublishStep ? '' : 'sm:col-span-2'} disabled={!productDraft.name.trim() || saving || (!editProduct && bookPublishStep && !productDraft.section.trim())}>
-                    <PackageCheck className="mr-2 inline" size={15} /> {editProduct || productEditorIsDocumentOnly ? 'Save book' : bookPublishStep ? 'Publish book' : 'Publish'}
+                    <PackageCheck className="mr-2 inline" size={15} /> {saving ? 'Saving book' : editProduct || productEditorIsDocumentOnly ? 'Save book' : bookPublishStep ? 'Publish book' : 'Publish'}
                   </Button>
                 </div>
               </div>
@@ -3785,67 +3797,8 @@ function CurrencyPriceEditor({
   );
 }
 
-function BookPageEditor({ draft, onChange }: { draft: ProductDraft; onChange: (draft: ProductDraft) => void }) {
-  return (
-    <div className="grid gap-3 rounded-2xl border border-[var(--line)] bg-black/15 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div>
-          <p className="eyebrow">Book Pages</p>
-          <p className="mt-1 text-xs font-bold text-[var(--muted)]">Write it like a hand-authored campaign book.</p>
-        </div>
-        <Button
-          type="button"
-          variant="secondary"
-          className="px-3 py-2 text-xs"
-          onClick={() => onChange({ ...draft, documentPages: [...draft.documentPages, ''] })}
-        >
-          <Plus className="mr-2 inline" size={13} /> Add page
-        </Button>
-      </div>
-      <div className="grid gap-3">
-        {draft.documentPages.map((page, index) => (
-          <div key={index} className="rounded-2xl border border-[var(--line)] bg-[#21140f]/70 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="eyebrow">Page {index + 1}</p>
-              <span className="flex items-center gap-2">
-                <span className={`text-[10px] font-black uppercase tracking-wider ${page.length > BOOK_PAGE_MAX_CHARS * 0.9 ? 'text-[var(--red)]' : 'text-[var(--muted)]'}`}>{page.length}/{BOOK_PAGE_MAX_CHARS}</span>
-                {draft.documentPages.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="danger"
-                    className="px-3 py-2 text-xs"
-                    onClick={() => onChange({ ...draft, documentPages: draft.documentPages.filter((_, pageIndex) => pageIndex !== index) })}
-                  >
-                    <Trash2 className="mr-2 inline" size={13} /> Remove
-                  </Button>
-                )}
-              </span>
-            </div>
-            <TextAreaField
-              rows={9}
-              className="min-h-56 resize-y leading-7"
-              maxLength={BOOK_PAGE_MAX_CHARS}
-              value={page}
-              onChange={(event) => onChange({
-                ...draft,
-                documentPages: draft.documentPages.map((entry, pageIndex) => pageIndex === index ? event.target.value : entry)
-              })}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="sticky bottom-3 z-10 rounded-2xl border border-[var(--brass)]/30 bg-[#21140f]/95 p-2 shadow-[0_14px_34px_rgba(0,0,0,.35)] backdrop-blur">
-        <Button
-          type="button"
-          variant="primary"
-          className="w-full"
-          onClick={() => onChange({ ...draft, documentPages: [...draft.documentPages, ''] })}
-        >
-          <Plus className="mr-2 inline" size={15} /> Add page
-        </Button>
-      </div>
-    </div>
-  );
+function BookPageEditor({ draft, onChange, draftKey }: { draft: ProductDraft; onChange: (draft: ProductDraft) => void; draftKey: string }) {
+  return <BookEditor value={resolveBook(draft.bookData,draft.documentPages)} draftKey={draftKey} onChange={(bookData) => onChange({ ...draft,bookData,documentPages: bookPagesText(bookData) })} />;
 }
 
 function CitySectionHeading({ label, city }: { label: string; city?: City }) {
@@ -4864,6 +4817,7 @@ function ProductGrid({ products, canManage, canPatchProduct = canManage, canDele
                 if (canOpen) onSelectProduct(product);
               }}
               className={`book-product-card relative flex min-h-[12rem] w-full flex-col justify-between rounded-2xl border p-4 text-center transition active:scale-[0.99] ${disabled ? 'opacity-45' : ''} ${canOpen ? 'hover:border-[var(--brass)]' : ''}`}
+              style={coverStyle(product.bookCoverColor ?? product.bookData?.coverColor)}
             >
               {dmControls}
               <span className="mx-auto mt-1 grid h-10 w-10 place-items-center rounded-xl border border-[var(--brass)]/35 bg-black/25 text-[var(--brass)]">

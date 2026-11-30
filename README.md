@@ -27,3 +27,7 @@ See `docs/project-rules.md`.
 ## Availability and sessions
 
 Calendar selection, recurring availability, DM date blocks, scheduling, and RSVPs use the existing accounts, notifications, and live-update channel. See [the scheduling notes](docs/availability-scheduling.md) for installation, implementation, tests, and production checks.
+
+## Books
+
+See [book formatting and preservation](docs/book-formatting.md) for the shared rich-text editor, cover colors, pagination, backward-compatible storage, installation, and safe-copy tests.

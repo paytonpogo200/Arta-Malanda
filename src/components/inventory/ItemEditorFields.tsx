@@ -1,6 +1,8 @@
 'use client';
 
 import { useMemo } from 'react';
+import dynamic from 'next/dynamic';
+import { bookContentFromPages, bookPagesText, pagesFromBookContent, resolveBook, type BookData } from '@/features/books/content';
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { ITEM_TYPES } from '@/features/inventory/data';
@@ -14,7 +16,11 @@ import {
 import { rarityOptions } from '@/lib/utils/rarity';
 import type { InventoryItem, ItemRarity, ItemType, LoadoutModifierKey, LoadoutModifiers, Spell } from '@/lib/types';
 
+const BookEditor = dynamic(() => import('@/components/books/BookEditor').then((module) => module.BookEditor), { ssr: false });
+
 export type ItemDraft = {
+  bookData?: BookData | null;
+  bookRevision?: number;
   name: string;
   displayName: string;
   itemDescription: string;
@@ -105,6 +111,8 @@ export function potionQualityCanApply(item: Pick<ItemDraft, 'name' | 'type' | 'p
 
 export function draftFromInventoryItem(item: InventoryItem): ItemDraft {
   return {
+    bookData: item.bookData,
+    bookRevision: item.bookRevision,
     name: item.name,
     displayName: item.displayName ?? '',
     itemDescription: item.itemDescription ?? '',
@@ -138,7 +146,8 @@ export function itemDraftPayload(draft: ItemDraft) {
     isTwoHanded: draft.isTwoHanded,
     isAccessory: draft.isAccessory,
     modifiers: cleanModifiers(draft.modifiers),
-    itemDescription: draft.itemDescription.trim(),
+    itemDescription: draft.type === 'book' ? draft.itemDescription : draft.itemDescription.trim(),
+    ...(draft.type === 'book' ? { bookData: resolveBook(draft.bookData,pagesFromBookContent(draft.itemDescription)), expectedBookRevision: draft.bookRevision ?? 0 } : {}),
     potionStrength: draft.potionStrength,
     potionProperty: draft.potionProperty,
     potionQuality: potionQualityCanApply(draft) ? draft.potionQuality : ''
@@ -203,13 +212,13 @@ export function ItemEditorFields({
   return (
     <>
       <TextField placeholder="Item name" value={draft.name} onChange={(event) => onDraftChange({ ...draft, name: event.target.value })} />
-      <TextAreaField
+      {draft.type === 'book' ? <BookEditor value={resolveBook(draft.bookData,pagesFromBookContent(draft.itemDescription))} onChange={(bookData) => onDraftChange({ ...draft,bookData,itemDescription: bookContentFromPages(bookPagesText(bookData)) })} /> : <TextAreaField
         rows={10}
         className="min-h-56 resize-y leading-6"
         value={draft.itemDescription}
         onChange={(event) => onDraftChange({ ...draft, itemDescription: event.target.value })}
         placeholder="Inspection description"
-      />
+      />}
       <div className="grid gap-2 sm:grid-cols-3">
         <SelectField value={draft.type} onChange={(event) => onDraftChange({ ...draft, type: event.target.value as ItemType })}>{ITEM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
         <SelectField value={draft.rarity} onChange={(event) => onDraftChange({ ...draft, rarity: event.target.value as ItemRarity })}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>

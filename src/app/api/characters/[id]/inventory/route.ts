@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { normalizeCharacterInventoryPayload, normalizeInventoryItem } from '@/features/inventory/data';
 import { createAuthDatabaseClient } from '@/lib/auth/database';
 import { readSessionToken } from '@/lib/auth/session';
+import { bookWriteError } from '@/lib/books/database';
 
 export async function GET(_request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
@@ -34,7 +35,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const supabase = createAuthDatabaseClient();
     if (!supabase) return NextResponse.json({ error: 'The campaign database is not connected yet.' }, { status: 503 });
 
-    const { data, error } = await supabase.rpc('add_character_inventory_item', {
+    const { data, error } = body.type === 'book' && body.bookData ? await supabase.rpc('create_inventory_book', {
+      p_session_token: token, p_location: { characterId: id,parentItemId: body.parentItemId || null,slotIndex: Number(body.slotIndex ?? 0) },
+      p_name: String(body.name ?? ''),p_rarity: String(body.rarity ?? 'Common'),p_book_data: body.bookData
+    }) : await supabase.rpc('add_character_inventory_item', {
       p_session_token: token,
       p_character_id: id,
       p_parent_item_id: body.parentItemId || null,
@@ -57,7 +61,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       p_is_accessory: Boolean(body.isAccessory)
     });
 
-    if (error) return NextResponse.json({ error: error.message, code: error.code, details: error.details, hint: error.hint }, { status: 400 });
+    if (error) return NextResponse.json({ error: bookWriteError(error,body.bookData), code: error.code, details: error.details, hint: error.hint }, { status: 400 });
     return NextResponse.json(data ? { item: normalizeInventoryItem(data) } : { item: null });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Item could not be added.' }, { status: 500 });

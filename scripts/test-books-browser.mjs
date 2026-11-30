@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { booksDatabase,legacyBooks,id } from './test-support/books-database.mjs';
+
+const root=fileURLToPath(new URL('..',import.meta.url));
+const output=path.join(root,'outputs','books-browser');fs.mkdirSync(output,{recursive:true});
+const temporary=path.join(root,'src','app','book-test-fixture');
+if(fs.existsSync(temporary))throw new Error('Refusing to overwrite an existing test route.');
+fs.mkdirSync(temporary);fs.copyFileSync(path.join(root,'scripts','test-support','books-workbench.tsx.fixture'),path.join(temporary,'page.tsx'));
+const db=await booksDatabase();
+const scalar=async(sql,args=[])=>{const row=(await db.query(sql,args)).rows[0];return row ? Object.values(row)[0] : null;};
+let failNext=false,missingBookApi=false;const calls=[];
+const fixture=http.createServer(async(request,response)=>{
+  response.setHeader('Content-Type','application/json');
+  try{
+    const chunks=[];for await(const chunk of request)chunks.push(chunk);
+    const args=JSON.parse(Buffer.concat(chunks).toString() || '{}');const name=request.url.split('/').at(-1);calls.push(name);
+    let data;
+    if(name==='get_discovered_cities')data=await scalar('select public.get_discovered_cities($1)',[args.p_session_token]);
+    else if(name==='save_library_book'){
+      if(missingBookApi){missingBookApi=false;throw Object.assign(new Error('Book API missing'),{code:'PGRST202'});}
+      if(failNext){failNext=false;throw new Error('Simulated connection interruption. Your draft was not saved.');}
+      data=await scalar('select public.save_library_book($1,$2,$3,$4::jsonb)',[args.p_session_token,args.p_product_id,args.p_vendor_id,JSON.stringify(args.p_patch)]);
+    }else throw new Error(`Unknown test RPC: ${name}`);
+    response.end(JSON.stringify(data));
+    }catch(error){response.statusCode=400;response.end(JSON.stringify({message:error.message,code:error.code ?? 'P0001'}));}
+});
+await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
+const free=http.createServer();await new Promise(r=>free.listen(0,'127.0.0.1',r));const port=free.address().port;await new Promise(r=>free.close(r));
+const base=`http://127.0.0.1:${port}`;
+const child=spawn(process.execPath,[path.join(root,'node_modules','next','dist','bin','next'),'dev','--webpack','--hostname','127.0.0.1','--port',String(port)],{cwd:root,windowsHide:true,env:{...process.env,NEXT_TELEMETRY_DISABLED:'1',NEXT_PUBLIC_SUPABASE_URL:`http://127.0.0.1:${fixture.address().port}`,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:'book-test-key'},stdio:['ignore','pipe','pipe']});
+let logs='';child.stdout.on('data',c=>{logs+=c;});child.stderr.on('data',c=>{logs+=c;});
+let browser,page;const checks=[],errors=[];
+async function wait(check,label,timeout=60000){const until=Date.now()+timeout;while(Date.now()<until){if(await check())return;await new Promise(r=>setTimeout(r,100));}throw new Error(`Timed out: ${label}`);}
+async function check(label,fn){await fn();checks.push(label);console.log(`PASS ${label}`);}
+async function readerReady(){await page.locator('.book-reader[aria-busy=false]').waitFor();}
+async function choose(index){await page.getByLabel('Fixture book',{exact:true}).selectOption(String(index));await readerReady();}
+async function allText(){
+  await page.evaluate(()=>document.fonts.ready);
+  const bySource=new Map();
+  const trace=[];
+  for(let turn=0;turn<300;turn++){
+    assert(await page.locator('.book-read-body').evaluateAll(nodes=>nodes.every(node=>node.scrollHeight<=node.clientHeight+2 && node.scrollWidth<=node.clientWidth+1)),'reading content exceeds its measured page');
+    const pages=await page.locator('.book-page[data-source-page]').evaluateAll(nodes=>nodes.map(node=>({source:Number(node.dataset.sourcePage),text:[...node.querySelectorAll('.book-read-body > *')].map(block=>{
+      function text(n){if(n.nodeType===Node.TEXT_NODE)return n.textContent;if(n.nodeName==='BR')return '\n';return [...n.childNodes].map(text).join('');}
+      return text(block);
+    }).join('\n')})));
+    trace.push({pages,label:await page.locator('.book-pagination > span').textContent(),size:await page.locator('.book-read-body').first().boundingBox()});
+    for(const entry of pages)bySource.set(entry.source,(bySource.get(entry.source) ?? '')+entry.text);
+    if(await page.getByLabel('Next spread',{exact:true}).isDisabled())break;
+    const label=await page.locator('.book-pagination > span').textContent();
+    await page.getByLabel('Next spread',{exact:true}).click();
+    await wait(async()=>await page.locator('.book-pagination > span').textContent()!==label,'page turn');
+  }
+  fs.writeFileSync(path.join(output,'page-trace.json'),JSON.stringify(trace,null,2));
+  return bySource;
+}
+try{
+  await wait(async()=>{try{return(await fetch(`${base}/book-test-fixture`,{signal:AbortSignal.timeout(3000)})).ok;}catch{return false;}},'Next book test route',120000);
+  browser=await chromium.launch({headless:true,...(process.platform==='win32' ? {channel:'msedge'} : {})});
+  const context=await browser.newContext({viewport:{width:1280,height:1000}});await context.addCookies([{name:'arta_campaign_session',value:'dm',url:base}]);
+  page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(`${base}/book-test-fixture`);await readerReady();
+  await check('legacy books render exact words in order and opening the editor performs no save',async()=>{
+    for(const [index,book]of legacyBooks.entries()){
+      await choose(index);const before=await scalar('select document_pages from public.market_products where id=$1',[id(100+index)]);
+      const text=await allText();
+      for(const [source,original]of book.pages.entries())if(original.trim())assert.equal(text.get(source),original.replace(/\r\n/g,'\n'),`${book.name}: page ${source+1}`);
+      const writes=calls.filter(name=>name==='save_library_book').length;
+      await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.getByRole('textbox',{name:'Page 1 text',exact:true}).waitFor();
+      assert.equal(calls.filter(name=>name==='save_library_book').length,writes);
+      assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(100+index)]),before);
+    }
+  });
+  await check('blank leaves have no filler or numbering; back cover is decorative and distinct',async()=>{
+    await choose(1);await page.getByLabel('Next spread',{exact:true}).click();
+    const blank=page.locator('.book-page[data-source-page="1"]');assert.equal((await blank.innerText()).trim(),'');
+    assert.equal(await blank.locator('.book-page-number').count(),0);
+    const texts=await allText();assert(texts.get(2).includes('Blank page.'));
+    const back=page.getByLabel('Back cover',{exact:true});assert.equal(await back.innerText(),'');assert(await back.evaluate(node=>getComputedStyle(node).backgroundImage!=='none'));
+  });
+  await check('selected text supports bold italic underline, headings, centering, keyboard shortcuts and undo/redo',async()=>{
+    await choose(0);await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});await editor.click();await editor.press('Control+a');await editor.press('Control+b');await editor.press('Control+i');await editor.press('Control+u');
+    await page.getByLabel('Page 1 text style',{exact:true}).selectOption('1');await page.getByRole('button',{name:'Align center',exact:true}).click();
+    assert.equal(await editor.locator('h1 strong em u,h1 u em strong,h1 strong u em,h1 em strong u,h1 em u strong,h1 u strong em').count(),1);
+    assert.equal(await editor.locator('h1').evaluate(node=>getComputedStyle(node).textAlign),'center');
+    assert.equal(await page.getByRole('button',{name:'Bold',exact:true}).getAttribute('aria-pressed'),'true');
+    await editor.press('Control+End');await editor.press('Z');await page.getByRole('button',{name:'Undo',exact:true}).click();assert.equal((await editor.innerText()).includes('Z'),false);await page.getByRole('button',{name:'Redo',exact:true}).click();assert((await editor.innerText()).includes('Z'));await page.getByRole('button',{name:'Undo',exact:true}).click();
+    await page.getByLabel('Page 1 text style',{exact:true}).selectOption('1');await page.getByRole('button',{name:'Align center',exact:true}).click();
+    await page.getByRole('button',{name:'Forest cover',exact:true}).click();await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    assert.equal(await page.locator('.book-read-body h1').evaluate(node=>getComputedStyle(node).textAlign),'center');
+    assert.equal(await page.getByLabel('Front cover',{exact:true}).evaluate(node=>getComputedStyle(node).getPropertyValue('--book-cover-color').trim()),'#294837');
+    await page.reload();await readerReady();assert.equal(await page.locator('.book-read-body strong').count(),1);
+    await page.screenshot({path:path.join(output,'desktop.png'),fullPage:true});
+  });
+  await check('lists follow standard Enter behavior and survive saving and reopening',async()=>{
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.getByRole('button',{name:'Add Page',exact:true}).click();
+    const section=page.locator('.book-editor-page').last();const editor=section.getByRole('textbox');await editor.click();await section.getByRole('button',{name:'Bullet list',exact:true}).click();await editor.pressSequentially('First entry');await editor.press('Enter');await editor.pressSequentially('Second entry');await editor.press('Enter');await editor.press('Enter');
+    assert.equal(await editor.locator('ul li').count(),2);
+    await section.getByRole('button',{name:'Numbered list',exact:true}).click();await editor.pressSequentially('Ordered entry');
+    assert.equal(await editor.locator('ol li').count(),1);
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();await page.getByLabel('Next spread',{exact:true}).click();
+    assert.equal(await page.locator('.book-list-item[data-marker="\u2022"]').count(),2);assert.equal(await page.locator('.book-list-item[data-marker="1."]').count(),1);
+    await page.reload();await readerReady();await page.getByRole('button',{name:'Edit Book',exact:true}).click();assert.equal(await page.locator('.book-editor-content ul li').count(),2);
+  });
+  await check('failed saves retain drafts, retry works, and cover-only edits preserve all text',async()=>{
+    const original=await scalar('select document_pages from public.market_products where id=$1',[id(100)]);
+    await page.getByRole('button',{name:'Burgundy cover',exact:true}).click();failNext=true;await page.getByRole('button',{name:'Save Book',exact:true}).click();
+    await page.getByRole('status').filter({hasText:'interruption'}).waitFor();assert.equal(await page.locator('.book-editor').count(),1);
+    page.once('dialog',dialog=>dialog.accept());await page.reload();await readerReady();
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.getByRole('button',{name:'Restore Draft',exact:true}).click();
+    assert.equal(await page.getByRole('button',{name:'Burgundy cover',exact:true}).getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(100)]),original);
+  });
+  await check('clear formatting affects the selected text and custom light covers retain readable contrast',async()=>{
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
+    const original=await editor.innerText();await editor.click();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const word=await editor.evaluate(node=>{const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);const text=walker.nextNode();const range=document.createRange();range.setStart(text,0);range.setEnd(text,2);const r=range.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};});
+    await page.mouse.move(word.x+.1,word.y+word.height/2);await page.mouse.down();await page.mouse.move(word.x+word.width-.1,word.y+word.height/2,{steps:6});await page.mouse.up();
+    const selection=await editor.evaluate(node=>({ text:getSelection()?.toString(),active:document.activeElement?.outerHTML.slice(0,180),range:node.editor?.state.selection.toJSON(),anchor:getSelection()?.anchorOffset,head:getSelection()?.focusOffset }));
+    assert.equal(selection.text,'A ',JSON.stringify(selection));
+    await page.locator('.book-editor-page').first().getByRole('button',{name:'Clear formatting',exact:true}).click();
+    assert.equal(await editor.innerText(),original);assert((await editor.locator('strong').allTextContents()).join('').length>0);assert(!(await editor.locator('strong').allTextContents()).join('').startsWith('A '));
+    await page.getByLabel('Custom cover color',{exact:true}).fill('#f0efe8');await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    assert.equal(await page.getByLabel('Front cover',{exact:true}).evaluate(node=>getComputedStyle(node).color),'rgb(33, 21, 11)');
+    await allText();assert.equal(await page.getByLabel('Back cover',{exact:true}).evaluate(node=>getComputedStyle(node).getPropertyValue('--book-cover-color').trim()),'#f0efe8');
+  });
+  await check('legacy Unicode and CRLF paragraphs survive real editor formatting and save',async()=>{
+    await choose(2);const original=await scalar('select document_pages from public.market_products where id=$1',[id(102)]);
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
+    await editor.click();await editor.press('Control+a');await page.locator('.book-editor-page').first().getByRole('button',{name:'Bold',exact:true}).click();
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(102)]),original);
+    assert.equal(await page.evaluate(()=>Boolean(window.hacked)),false);
+  });
+  await check('a deployment without the matching book SQL cannot reach an old writer or change content',async()=>{
+    await choose(0);await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+    const original=await scalar('select to_jsonb(p) from public.market_products p where id=$1',[id(100)]);
+    await page.getByRole('button',{name:'Black cover',exact:true}).click();missingBookApi=true;
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await page.getByRole('status').filter({hasText:'latest database update'}).waitFor();
+    assert.deepEqual(await scalar('select to_jsonb(p) from public.market_products p where id=$1',[id(100)]),original);
+    assert.equal(calls.filter(name=>name==='update_market_product').length,0);
+    assert.equal(await page.locator('.book-editor').count(),1);
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+  });
+  await check('formatted long pages paginate to measured bounds without losing Unicode or words',async()=>{
+    await choose(3);const count=Number(await page.locator('.book-reader').getAttribute('data-rendered-pages'));assert(count>1);
+    const text=await allText();assert.equal(text.get(0),legacyBooks[3].pages[0]);
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
+    await editor.click();await editor.press('Control+a');await page.getByRole('button',{name:'Bold',exact:true}).click();await editor.press('Control+Home');
+    await page.getByLabel('Page 1 text style',{exact:true}).selectOption('1');await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    const formatted=await allText();assert.equal(formatted.get(0).replace(/\s/g,''),legacyBooks[3].pages[0].replace(/\s/g,''));
+    assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(103)]),legacyBooks[3].pages);
+    await choose(5);const long=await allText();assert.equal(long.get(0),legacyBooks[5].pages[0]);
+    assert.equal(await page.evaluate(()=>Boolean(window.hacked)),false);
+  });
+  await check('mobile pages and formatting controls fit 390 and 320 pixels without clipping',async()=>{
+    for(const width of [390,320]){
+      await page.setViewportSize({width,height:844});await choose(0);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.screenshot({path:path.join(output,`mobile-${width}.png`),fullPage:true});
+      await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.locator('.book-format-toolbar').first().waitFor();
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.screenshot({path:path.join(output,`mobile-editor-${width}.png`),fullPage:true});
+    }
+  });
+  assert.deepEqual(errors,[]);console.log(`Book browser checks passed: ${checks.length}. Isolated test books only.`);
+}catch(error){if(page){await page.screenshot({path:path.join(output,'failure.png'),fullPage:true}).catch(()=>{});fs.writeFileSync(path.join(output,'failure.html'),await page.content());}throw error;}
+finally{
+  fs.writeFileSync(path.join(output,'next.log'),logs);fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({checks,errors},null,2));
+  if(browser)await browser.close();
+  if(process.platform==='win32'&&child.pid)await new Promise(resolve=>{const stop=spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true});stop.on('exit',resolve);stop.on('error',resolve);});else child.kill('SIGTERM');
+  fixture.closeAllConnections();await new Promise(r=>fixture.close(r));await db.close();
+  fs.unlinkSync(path.join(temporary,'page.tsx'));fs.rmdirSync(temporary);
+  const generated=path.resolve(root,'.next','dev','types');
+  if(!generated.startsWith(path.resolve(root,'.next')+path.sep))throw new Error('Unsafe generated-types cleanup path.');
+  fs.rmSync(generated,{recursive:true,force:true});
+}
