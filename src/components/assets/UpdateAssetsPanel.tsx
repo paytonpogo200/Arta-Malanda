@@ -53,7 +53,8 @@ function parsePassives(text: string) {
 }
 
 export function UpdateAssetsPanel() {
-  const [view,setView] = useState<'other'|'catalog'|'workbook'>('other');
+  const [view,setView] = useState<'other'|'catalog'|'workbook'>('catalog');
+  const [assetCategory,setAssetCategory] = useState<'classes'|'stores'|'spells'|'bestiary'>('classes');
   const [assets, setAssets] = useState<UpdateAssetsPayload>(EMPTY_ASSETS);
   const [target, setTarget] = useState<EditorTarget | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -163,7 +164,7 @@ export function UpdateAssetsPanel() {
           </Button>
         </div>
         <nav className="mt-3 flex flex-wrap gap-2" aria-label="Asset views">
-          {([['other','Other assets'],['catalog','Item Catalog'],['workbook','Spreadsheet Management']] as const).map(([key,label])=><Button
+          {([['catalog','Item Catalog'],['workbook','Spreadsheet Management'],['other','Other Assets']] as const).map(([key,label])=><Button
             key={key} type="button" variant={view===key?'secondary':'ghost'} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</Button>)}
         </nav>
         {error && <div className="mt-4 rounded-2xl border border-[var(--red)]/40 bg-[var(--red)]/10 p-3 text-sm text-[var(--red)]">{error}</div>}
@@ -176,16 +177,21 @@ export function UpdateAssetsPanel() {
       ) : view==='workbook' ? <ItemWorkbookPanel onApplied={()=>void loadAssets(false)} /> :
       view==='catalog' ? <ItemCatalogPanel items={assets.itemCatalog} classes={assets.classes} spells={assets.spells} onSaved={updateCatalog} /> : (
         <>
-          <Card>
+          <nav className="flex flex-wrap gap-2" aria-label="Other asset categories">
+            {([['classes','Classes'],['stores','Stores by City'],['spells','Spells'],['bestiary','Bestiary']] as const).map(([key,label])=>
+              <Button key={key} type="button" variant={assetCategory===key?'secondary':'ghost'} aria-pressed={assetCategory===key}
+                onClick={()=>setAssetCategory(key)}>{label}</Button>)}
+          </nav>
+          {assetCategory==='classes' && <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Classes</h3></div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {assets.classes.map((entry) => (
                 <AssetButton key={entry.id} title={entry.name} subtitle={`${entry.baseHp} HP · ${entry.baseMana} Mana · ${entry.inventorySlots} slots`} onClick={() => openEditor({ kind: 'class', value: entry })} />
               ))}
             </div>
-          </Card>
+          </Card>}
 
-          <Card>
+          {assetCategory==='stores' && <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Stores by City</h3></div>
             <div className="grid gap-3">
               {productsByCity.map(({ city, vendors }) => (
@@ -206,26 +212,26 @@ export function UpdateAssetsPanel() {
                 </details>
               ))}
             </div>
-          </Card>
+          </Card>}
 
-          <Card>
+          {assetCategory==='spells' && <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Spells</h3></div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {assets.spells.map((entry) => (
                 <AssetButton key={entry.id} title={entry.name} subtitle={`${entry.type} · ${spellManaText(entry)} · ${entry.rarity}`} onClick={() => openEditor({ kind: 'spell', value: entry })} />
               ))}
             </div>
-          </Card>
+          </Card>}
 
 
-          <Card>
+          {assetCategory==='bestiary' && <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Bestiary</h3></div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {assets.bestiary.map((entry) => (
                 <AssetButton key={entry.id} title={entry.name} subtitle={`${entry.category} · ${entry.unlocked ? 'Visible' : 'Hidden'} · Wild ${entry.wildScore}`} onClick={() => openEditor({ kind: 'bestiary', value: entry })} />
               ))}
             </div>
-          </Card>
+          </Card>}
         </>
       )}
 

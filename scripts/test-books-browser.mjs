@@ -189,8 +189,16 @@ try{
       assert.equal(await editor.locator(option===3 ? 'p' : `[data-book-size="${option}"]`).first().evaluate(node=>parseFloat(getComputedStyle(node).fontSize)),pixels);
       assert.equal(await editor.innerText(),original);
     }
+    const spacing=page.getByLabel('Page 1 line spacing',{exact:true});
+    assert.deepEqual(await spacing.locator('option').allTextContents(),['1','2','3','4','5']);
+    for(const [preset,ratio] of [[1,1.2],[2,1.45],[3,1.72],[4,1.95],[5,2.2]]){
+      await spacing.selectOption(String(preset));
+      assert.equal(await size.inputValue(),'5');
+      assert.equal(await editor.locator(`p[data-book-spacing="${preset}"]`).first().evaluate(el=>Math.round(parseFloat(getComputedStyle(el).lineHeight)*100)/100),Math.round(16*ratio*100)/100);
+    }
     await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
     assert.equal(await page.locator('.book-read-body [data-book-size="5"]').first().evaluate(node=>getComputedStyle(node).fontSize),'20px');
+    await page.locator('.book-read-body p[data-book-spacing="5"]').first().waitFor();
     await page.reload();await readerReady();await page.getByRole('button',{name:'Edit Book',exact:true}).click();
     const word=await editor.evaluate(node=>{const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);const text=walker.nextNode();const range=document.createRange();range.setStart(text,0);range.setEnd(text,2);const r=range.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};});
     await page.mouse.move(word.x+.1,word.y+word.height/2);await page.mouse.down();await page.mouse.move(word.x+word.width-.1,word.y+word.height/2,{steps:6});await page.mouse.up();
@@ -204,7 +212,7 @@ try{
     assert.equal(await page.locator('.book-read-body [data-book-size="5"]').first().evaluate(node=>getComputedStyle(node).fontSize),'20px');
     await page.screenshot({path:path.join(output,'mixed-font-sizes.png'),fullPage:true});
   });
-  await check('font-size pagination uses measured page space and preserves every word for small and large text',async()=>{
+  await check('size and spacing paginate by measured space without losing text',async()=>{
     await choose(3);let small;
     for(const option of [1,5]){
       await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
@@ -214,6 +222,20 @@ try{
       const contents=await allText();assert.equal(contents.get(0).replace(/\s/g,''),legacyBooks[3].pages[0].replace(/\s/g,''));
       if(option===1)small=count;else assert(count>small,`Size 5 (${count}) should need more pages than Size 1 (${small})`);
       assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(103)]),legacyBooks[3].pages);
+    }
+    let compact;
+    for(const option of [1,5]){
+      await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+      const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
+      await editor.click();await editor.press('Control+a');
+      await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption(String(option));
+      await page.locator('.book-writing-strip[aria-busy=false]').waitFor();
+      const editedPages=Number(await page.locator('.book-writing-strip').first().getAttribute('data-rendered-pages'));
+      await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+      const readPages=Number(await page.locator('.book-reader').getAttribute('data-rendered-pages'));
+      assert.equal(readPages,editedPages);
+      if(option===1)compact=readPages;else assert(readPages>compact,'Relaxed spacing should need more pages.');
+      assert.equal((await allText()).get(0).replace(/\s/g,''),legacyBooks[3].pages[0].replace(/\s/g,''));
     }
     await page.setViewportSize({width:320,height:844});await choose(3);await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,150)));await allText();
     await page.setViewportSize({width:1280,height:1000});

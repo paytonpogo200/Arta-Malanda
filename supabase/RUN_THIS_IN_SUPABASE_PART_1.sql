@@ -177,9 +177,10 @@ begin
   end if;
   v_attrs := coalesce(p_node->'attrs','{}'::jsonb);
   if jsonb_typeof(v_attrs) is distinct from 'object' then raise exception 'Invalid book attributes.'; end if;
-  v_allowed := case v_type when 'heading' then array['level','textAlign'] when 'paragraph' then array['textAlign'] when 'orderedList' then array['start','type'] else array[]::text[] end;
+  v_allowed := case v_type when 'heading' then array['level','textAlign','lineSpacing'] when 'paragraph' then array['textAlign','lineSpacing'] when 'orderedList' then array['start','type'] else array[]::text[] end;
   if exists(select 1 from jsonb_object_keys(v_attrs) k where not(k=any(v_allowed))) then raise exception 'Unsupported book attribute.'; end if;
   if v_attrs ? 'textAlign' and (jsonb_typeof(v_attrs->'textAlign')<>'string' or v_attrs->>'textAlign' not in ('left','center','right','justify')) then raise exception 'Invalid book alignment.'; end if;
+  if v_attrs ? 'lineSpacing' and v_attrs->'lineSpacing' not in ('null'::jsonb,'1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb,'5'::jsonb) then raise exception 'Invalid book line spacing.'; end if;
   if v_type='heading' and (v_attrs->>'level' is null or v_attrs->>'level' not in ('1','2','3')) then raise exception 'Choose heading 1, 2, or 3.'; end if;
   if v_attrs ? 'start' and (v_attrs->>'start' !~ '^[0-9]{1,6}$' or (v_attrs->>'start')::integer<1) then raise exception 'Invalid list numbering.'; end if;
   if v_attrs ? 'type' and v_attrs->'type'<>'null'::jsonb then raise exception 'Unsupported list type.'; end if;

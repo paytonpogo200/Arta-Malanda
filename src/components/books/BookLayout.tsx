@@ -18,9 +18,9 @@ function Block({node}:{node:BookNode}) {
   const inline=children.map((child,index)=><Inline key={index} node={child} />);
   // Match ProseMirror's empty/terminal-hard-break caret line in read mode too.
   if(!children.length || children.at(-1)?.type==='hardBreak')inline.push(<br key="trailing" data-book-caret="true" />);
-  const style={textAlign:node.attrs?.textAlign ?? 'left'};
-  if(node.type==='paragraph')return <p style={style}>{inline}</p>;
-  if(node.type==='heading')return node.attrs?.level===1 ? <h1 style={style}>{inline}</h1> : node.attrs?.level===2 ? <h2 style={style}>{inline}</h2> : <h3 style={style}>{inline}</h3>;
+  const formatting={style:{textAlign:node.attrs?.textAlign ?? 'left'},'data-book-spacing':node.attrs?.lineSpacing};
+  if(node.type==='paragraph')return <p {...formatting}>{inline}</p>;
+  if(node.type==='heading')return node.attrs?.level===1 ? <h1 {...formatting}>{inline}</h1> : node.attrs?.level===2 ? <h2 {...formatting}>{inline}</h2> : <h3 {...formatting}>{inline}</h3>;
   const blocks=children.map((child,index)=><Block key={index} node={child} />);
   if(node.type==='bulletList')return <ul>{blocks}</ul>;
   if(node.type==='orderedList')return <ol start={node.attrs?.start ?? 1}>{blocks}</ol>;

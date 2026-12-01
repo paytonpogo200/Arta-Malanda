@@ -189,3 +189,17 @@ test('font sizes accept only five numeric presets and reject arbitrary styling w
 });
 
 test.after(async()=>db.close());
+
+test('line spacing round-trips independently of font marks and rejects unsupported values',async()=>{
+  const makeBook=presets=>({version:1,coverColor:model.DEFAULT_COVER,pages:[{kind:'rich',doc:{type:'doc',content:presets.map(lineSpacing=>({
+    type:'paragraph',attrs:{lineSpacing},content:[{type:'text',text:'Same text',marks:[{type:'fontSize',attrs:{size:4}}]}]
+  }))}},{kind:'plain',text:''}]});
+  const book=makeBook([null,1,2,3,4,5]);
+  assert.deepEqual(model.readBookData(book),book);
+  assert.deepEqual(await scalar('select public.assert_book_data($1::jsonb)',[JSON.stringify(book)]),book);
+  for(const spacing of [0,6,2.5,'3']){
+    const invalid=makeBook([spacing]);
+    assert.equal(model.readBookData(invalid),null);
+    await assert.rejects(()=>scalar('select public.assert_book_data($1::jsonb)',[JSON.stringify(invalid)]),/Invalid book line spacing/);
+  }
+});

@@ -5,10 +5,11 @@ import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
 import { FontSize } from './FontSize';
+import { LineSpacing } from './LineSpacing';
 import { BookCanvas, BookPaper, pageDocument, useBookColumns } from './BookLayout';
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Check, Eraser, Italic, List, ListOrdered, Plus, Redo2, Trash2, Underline, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { BOOK_FONT_SIZES, COVER_PRESETS, clearBookDraft, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
+import { BOOK_FONT_SIZES, BOOK_LINE_SPACINGS, COVER_PRESETS, clearBookDraft, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
 
 function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { page: BookPage; index: number; onChange: (page: BookPage) => void; autoFocus: boolean; firstPage:number; onCount:(count:number)=>void }) {
   const callback = useRef(onChange); const original = useRef(page);
@@ -18,7 +19,7 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
     immediatelyRender: false,
     shouldRerenderOnTransaction: true,
     autofocus: autoFocus ? 'start' : false,
-    extensions: [StarterKit.configure({ heading: { levels: [1,2,3] }, blockquote: false, code: false, codeBlock: false, horizontalRule: false, strike: false, link: false, trailingNode: false }), TextAlign.configure({ types: ['heading','paragraph'],defaultAlignment: 'left' }), FontSize],
+    extensions: [StarterKit.configure({ heading: { levels: [1,2,3] }, blockquote: false, code: false, codeBlock: false, horizontalRule: false, strike: false, link: false, trailingNode: false }), TextAlign.configure({ types: ['heading','paragraph'],defaultAlignment: 'left' }), FontSize, LineSpacing],
     content: pageDocument(page),
     editorProps: { attributes: { class: 'book-rich-text book-flow-columns book-editor-content', 'aria-label': `Page ${index+1} text`, role: 'textbox', 'aria-multiline': 'true', lang: 'en' } },
     onUpdate: ({ editor: current }) => callback.current({ kind: 'rich', doc: current.getJSON() as BookNode, newline: pageText(original.current).includes('\r\n') ? '\r\n' : '\n' }),
@@ -38,7 +39,7 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
     { name: 'Numbered list', icon: ListOrdered, active: editor.isActive('orderedList'), run: () => editor.chain().focus().toggleOrderedList().run() },
     { name: 'Undo', icon: Undo2, disabled: !editor.can().undo(), run: () => editor.chain().focus().undo().run() },
     { name: 'Redo', icon: Redo2, disabled: !editor.can().redo(), run: () => editor.chain().focus().redo().run() },
-    { name: 'Clear formatting', icon: Eraser, run: () => editor.chain().focus().unsetAllMarks().clearNodes().unsetTextAlign().run() },
+    { name: 'Clear formatting', icon: Eraser, run: () => editor.chain().focus().unsetAllMarks().clearNodes().unsetTextAlign().resetAttributes('paragraph','lineSpacing').run() },
   ];
   return <div className="book-writing-page"><div className="book-format-toolbar" role="toolbar" aria-label={`Page ${index+1} formatting`}>
     <select aria-label={`Page ${index+1} text style`} value={[1,2,3].find((level) => editor.isActive('heading',{ level })) ?? 0} onChange={(event) => {
@@ -49,6 +50,17 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
       if(size===3) editor.chain().focus().unsetMark('fontSize').run();
       else editor.chain().focus().setMark('fontSize',{size}).run();
     }}>{BOOK_FONT_SIZES.map(size=><option key={size} value={size}>{size}</option>)}</select></label>
+    <label className="book-font-size">Line Spacing<select aria-label={`Page ${index+1} line spacing`}
+      value={editor.state.selection.$from.parent.attrs.lineSpacing ?? 3} onChange={event=>{
+        const picked=Number(event.target.value);
+        const {from,to}=editor.state.selection;
+        const transaction=editor.state.tr;
+        editor.state.doc.nodesBetween(from,to,(node,pos)=>{
+          if(node.type.name==='paragraph'||node.type.name==='heading') transaction.setNodeMarkup(pos,undefined,{...node.attrs,lineSpacing:picked});
+        });
+        if(transaction.docChanged) editor.view.dispatch(transaction);
+        editor.commands.focus();
+      }}>{BOOK_LINE_SPACINGS.map(spacing=><option key={spacing} value={spacing}>{spacing}</option>)}</select></label>
     {tools.map(({ name, icon: Icon, run, ...tool }) => <button key={name} type="button" title={name} aria-label={name} aria-pressed={'active' in tool ? tool.active : undefined} disabled={'disabled' in tool ? tool.disabled : false} onMouseDown={(event) => event.preventDefault()} onClick={run}><Icon size={17} /></button>)}
   </div><BookCanvas revision={String(layout.count)}><div className="book-writing-strip" data-rendered-pages={layout.count} aria-busy={!ready} style={{width:`calc(${layout.count} * var(--book-page-width))`}}><div className="book-writing-paper" aria-hidden="true">{Array.from({length:layout.count},(_,column)=><BookPaper key={column} number={firstPage+column} blank={!layout.occupied.includes(column)} />)}</div><div className="book-writing-text" ref={body}><EditorContent editor={editor} /></div></div></BookCanvas></div>;
 }

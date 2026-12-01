@@ -548,6 +548,13 @@ h3,
 .book-rich-text [data-book-size="3"] { font-size: 1rem; line-height: 1.72; }
 .book-rich-text [data-book-size="4"] { font-size: 1.125rem; line-height: 1.76; }
 .book-rich-text [data-book-size="5"] { font-size: 1.25rem; line-height: 1.8; }
+.book-rich-text [data-book-spacing="1"] { --book-line-spacing: 1.2; }
+.book-rich-text [data-book-spacing="2"] { --book-line-spacing: 1.45; }
+.book-rich-text [data-book-spacing="3"] { --book-line-spacing: 1.72; }
+.book-rich-text [data-book-spacing="4"] { --book-line-spacing: 1.95; }
+.book-rich-text [data-book-spacing="5"] { --book-line-spacing: 2.2; }
+.book-rich-text [data-book-spacing][data-book-spacing],
+.book-rich-text [data-book-spacing] [data-book-size] { line-height: var(--book-line-spacing); }
 .book-rich-text, .book-rich-text * { user-select: text; -webkit-user-select: text; }
 .book-rich-text h1, .book-rich-text h2, .book-rich-text h3 { font-family: Georgia,serif; line-height: 1.25; font-weight: 700; margin: .2rem 0 .75rem; break-after: avoid; }
 .book-rich-text h1 { font-size: 1.75rem; }.book-rich-text h2 { font-size: 1.4rem; }.book-rich-text h3 { font-size: 1.15rem; }

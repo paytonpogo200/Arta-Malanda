@@ -20,7 +20,7 @@ export function ItemWorkbookPanel({onApplied}:{onApplied:()=>void}) {
   const [choices,setChoices]=useState<Record<string,string>>({});
   const [tab,setTab]=useState<WorkbookChange['kind']>('modified');
   const [trust,setTrust]=useState(false);
-  const [panel,setPanel]=useState<'review'|'history'|'loot'|null>(null);
+  const [panel,setPanel]=useState<'instructions'|'review'|'confirm'|'history'|'loot'|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
@@ -76,25 +76,42 @@ export function ItemWorkbookPanel({onApplied}:{onApplied:()=>void}) {
     });
   }
   const errorLine=error && <p role="alert" className="break-words text-sm text-[var(--red)]">{error}</p>;
+  const changes=review?.changes??[];
+  const selected=changes.filter(change=>change.kind!=='missing'&&choices[change.key]!=='skip');
+  const retired=changes.filter(change=>change.kind==='missing'&&['archive','remove'].includes(choices[change.key]??''));
+  const kept=(review?.unchanged??0)+changes.filter(change=>change.kind==='missing'&&!['archive','remove'].includes(choices[change.key]??'')||(change.kind==='modified'&&choices[change.key]==='skip')).length;
   return <>
     <Card>
       <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase">Spreadsheet Management</h3></div>
       <div className="flex flex-wrap gap-2">
-        <Button disabled={busy} type="button" onClick={()=>fileInput.current?.click()}><Upload className="mr-2 inline" size={16}/>Import Item Workbook</Button>
+        <Button disabled={busy} variant="primary" type="button" onClick={()=>{setError('');setPanel('instructions');}}><Upload className="mr-2 inline" size={16}/>Import Workbook</Button>
         <input ref={fileInput} type="file" hidden accept=".xlsx" aria-label="Item workbook file" onChange={event=>{
           const selected=event.target.files?.[0];event.target.value='';if(selected) requestReview(selected);
         }}/>
-        <Button disabled={busy} type="button" onClick={()=>download()}><Download className="mr-2 inline" size={16}/>Export Current Item Workbook</Button>
+        <Button disabled={busy} type="button" onClick={()=>download()}><Download className="mr-2 inline" size={16}/>Export Current Workbook</Button>
+        {review&&file&&<Button disabled={busy} type="button" onClick={()=>{setError('');setPanel('review');}}>Resume Import Review</Button>}
         <Button disabled={busy} type="button" onClick={()=>{setPanel('history');void run(refresh);}}><History className="mr-2 inline" size={16}/>Import History</Button>
         <Button disabled={busy || !state.fingerprint} type="button" onClick={()=>{setError('');setPanel('loot');}}><Settings2 className="mr-2 inline" size={16}/>Loot Configuration</Button>
       </div>
       {!panel && errorLine}
       {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
     </Card>
+    {panel==='instructions' && <Modal title="Import Workbook" onClose={()=>setPanel(null)} footer={<div className="flex flex-wrap justify-between gap-2">
+      <Button type="button" disabled={busy} onClick={()=>download()}>Export Current Workbook</Button>
+      <Button type="button" variant="primary" disabled={busy} onClick={()=>fileInput.current?.click()}>Choose .xlsx File</Button>
+    </div>}>
+      <div className="grid gap-3 text-sm">
+        {errorLine}
+        <p>Keep a copy of the current workbook before making substantial edits.</p>
+        <p>The upload compares new, changed, missing, and unchanged catalog and loot entries and checks the Generator formulas and settings. Nothing changes until you confirm.</p>
+        <p>Player ownership, equipment, and individual enhancements stay intact. Approved shared properties update linked copies; unchanged definitions aren’t rewritten.</p>
+        <p>Missing items are kept by default. You can archive them or request removal where it’s safe. New items stay out of random loot unless you explicitly enable it.</p>
+      </div>
+    </Modal>}
     {panel==='review' && <Modal size="wide" title="Import Review" onClose={()=>{if(!pending.current)setPanel(null);}}
       footer={<div className="flex flex-wrap items-center justify-end gap-2">
         <Button disabled={busy} type="button" onClick={()=>setPanel(null)}>Cancel</Button>
-        <Button variant="primary" disabled={busy||!review||!!review.errors.length||!!review.warnings.length&&!trust} type="button" onClick={confirm}>Confirm Import</Button>
+        <Button variant="primary" disabled={busy||!review||!!review.errors.length||!!review.warnings.length&&!trust} type="button" onClick={()=>setPanel('confirm')}>Review Summary</Button>
       </div>}>
       <div className="grid min-w-0 gap-3">
         <p className="flex items-center gap-2 break-all"><FileSpreadsheet size={18} className="shrink-0"/>{file?.name}</p>
@@ -133,6 +150,21 @@ export function ItemWorkbookPanel({onApplied}:{onApplied:()=>void}) {
           </div>
         </>}
       </div>
+    </Modal>}
+    {panel==='confirm' && <Modal title="Confirm Import" onClose={()=>{if(!busy)setPanel('review');}} footer={<div className="flex flex-wrap justify-end gap-2">
+      <Button type="button" disabled={busy} onClick={()=>setPanel('review')}>Back to Review</Button>
+      <Button type="button" variant="primary" disabled={busy||!review||!!review.errors.length||!!review.warnings.length&&!trust} onClick={confirm}>Confirm Import</Button>
+    </div>}>
+      {errorLine}
+      <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 text-sm">
+        <dt>Items to add</dt><dd>{selected.filter(change=>change.kind==='new').length}</dd>
+        <dt>Items to modify</dt><dd>{selected.filter(change=>change.kind==='modified').length}</dd>
+        <dt>Items to archive or remove</dt><dd>{retired.length}</dd>
+        <dt>Existing items to retain unchanged</dt><dd>{kept}</dd>
+        <dt>Loot entries to update or disable</dt><dd>{selected.filter(change=>change.loot).length+retired.filter(change=>change.lootId).length}</dd>
+        <dt>Generator formula and setting changes to apply</dt><dd>0</dd>
+      </dl>
+      {!!review?.warnings.length && <p className="mt-3 text-sm text-[var(--muted)]">The approved Generator formulas and settings will be retained.</p>}
     </Modal>}
     {panel==='history' && <Modal size="wide" title="Workbook History" onClose={()=>setPanel(null)}>
       <div className="grid min-w-0 gap-3">

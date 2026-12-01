@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, Copy, Pencil, Plus, Search } from 'lucide-react';
+import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Search } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { ItemInspection } from '@/components/inventory/ItemInspection';
 import { ItemCreator } from '@/components/assets/ItemCreator';
@@ -15,7 +15,7 @@ import { itemDesignView, startItemDesign } from '@/features/catalog/itemDesign';
 import type { ClassTemplate, ItemCatalogEntry, Spell } from '@/lib/types';
 import { rarityClass, rarityOptions } from '@/lib/utils/rarity';
 
-const BATCH_SIZE = 36;
+const PAGE_SIZE = 16;
 type EditMode = { kind: 'create' | 'edit' | 'duplicate'; source?: ItemCatalogEntry };
 
 export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: ItemCatalogEntry[]; classes: ClassTemplate[]; spells: Spell[]; onSaved: (item: ItemCatalogEntry) => void }) {
@@ -24,7 +24,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
   const [rarity, setRarity] = useState('');
   const [status, setStatus] = useState('active');
   const [sort, setSort] = useState('name');
-  const [limit, setLimit] = useState(BATCH_SIZE);
+  const [page, setPage] = useState(0);
   const [selectedId, setSelectedId] = useState('');
   const [editing, setEditing] = useState<EditMode | null>(null);
   const [notice, setNotice] = useState('');
@@ -37,7 +37,9 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
     && (status === 'all' || item.active === (status === 'active'))
     && matchesCatalogNameSearch(item, query)
   ).sort((a,b) => (sort === 'rarity' ? rarityOptions.indexOf(b.rarity) - rarityOptions.indexOf(a.rarity)
-    : sort === 'category' ? a.category.localeCompare(b.category) : 0) || a.name.localeCompare(b.name)), [items,query,type,rarity,status,sort]);
+    : sort === 'type' ? a.type.localeCompare(b.type) : 0) || a.name.localeCompare(b.name)), [items,query,type,rarity,status,sort]);
+  const lastPage=Math.max(0,Math.ceil(results.length/PAGE_SIZE)-1);
+  const currentPage=Math.min(page,lastPage);
 
   function openEditor(kind: EditMode['kind'], source?: ItemCatalogEntry) {
     setEditing({ kind, source });
@@ -71,21 +73,27 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
       <h3 className="text-xl font-black">Item Catalog</h3>
       <Button type="button" variant="primary" className="inline-flex items-center gap-2" onClick={() => openEditor('create')}><Plus size={16} /> Create item</Button>
     </div>
-    <div className="mb-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
-      <label className="item-catalog-search relative min-w-0"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" /><TextField aria-label="Search items" placeholder="Search items" value={query} onChange={event => { setQuery(event.target.value); setLimit(BATCH_SIZE); }} /></label>
-      <SelectField aria-label="Filter by type" value={type} onChange={event => { setType(event.target.value); setLimit(BATCH_SIZE); }}><option value="">All types</option>{ITEM_TYPES.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
-      <SelectField aria-label="Filter by rarity" value={rarity} onChange={event => { setRarity(event.target.value); setLimit(BATCH_SIZE); }}><option value="">All rarities</option>{rarityOptions.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
-      <SelectField aria-label="Catalog status" value={status} onChange={event => { setStatus(event.target.value); setLimit(BATCH_SIZE); }}><option value="active">Active</option><option value="archived">Archived</option><option value="all">All statuses</option></SelectField>
-      <SelectField aria-label="Sort items" value={sort} onChange={event => { setSort(event.target.value); setLimit(BATCH_SIZE); }}><option value="name">Name A-Z</option><option value="rarity">Highest rarity</option><option value="category">Category</option></SelectField>
+    <div className="mb-4 grid gap-2 grid-cols-2 lg:grid-cols-[2fr_repeat(4,1fr)_auto]">
+      <label className="item-catalog-search relative min-w-0 col-span-2 lg:col-span-1"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" /><TextField aria-label="Search items" placeholder="Search items" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
+      <SelectField aria-label="Filter by type" value={type} onChange={event => { setType(event.target.value); setPage(0); }}><option value="">All types</option>{ITEM_TYPES.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
+      <SelectField aria-label="Filter by rarity" value={rarity} onChange={event => { setRarity(event.target.value); setPage(0); }}><option value="">All rarities</option>{rarityOptions.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
+      <SelectField aria-label="Catalog status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}><option value="active">Active</option><option value="archived">Archived</option><option value="all">All statuses</option></SelectField>
+      <SelectField aria-label="Sort items" value={sort} onChange={event => { setSort(event.target.value); setPage(0); }}><option value="name">Name A-Z</option><option value="rarity">Highest rarity</option><option value="type">Item type</option></SelectField>
+      <Button type="button" variant="ghost" onClick={()=>{setQuery('');setType('');setRarity('');setStatus('active');setSort('name');setPage(0);}}>Clear filters</Button>
     </div>
     {notice && <p role="status" className="mb-3 text-sm text-[var(--teal)]">{notice}</p>}
-    {results.length ? <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">{results.slice(0,limit).map(item =>
-      <button type="button" key={item.id} className={`${rarityClass(item.rarity)} flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left hover:brightness-110`} onClick={() => { setError(''); setArchiveConfirm(false); setSelectedId(item.id); }}>
-        <span className="ascendant-accent relative shrink-0 text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={19} /></span>
-        <span className="relative min-w-0 break-words"><strong className="item-rarity-name block">{item.name}</strong><span className="item-rarity-label text-xs text-[var(--paper)]">{item.rarity} · {item.type}{!item.active ? ' · Archived' : ''}</span></span>
+    {results.length ? <div className="divide-y divide-[var(--line)] border-y border-[var(--line)]">{results.slice(currentPage*PAGE_SIZE,(currentPage+1)*PAGE_SIZE).map(item =>
+      <button type="button" key={item.id} className="flex w-full min-w-0 items-center gap-3 px-2 py-2 text-left hover:bg-white/5" onClick={() => { setError(''); setArchiveConfirm(false); setSelectedId(item.id); }}>
+        <span className={`${rarityClass(item.rarity)} grid h-9 w-9 shrink-0 place-items-center rounded-md border text-[var(--paper)]`}><ItemIcon type={item.visualIcon ?? item.type} size={18} /></span>
+        <span className="min-w-0 flex-1 break-words"><strong className="block">{item.name}</strong><span className="text-xs text-[var(--muted)]">{item.rarity} · {item.type}</span></span>
+        <span className="shrink-0 text-xs text-[var(--muted)]">{item.active?'Active':'Archived'}</span><ChevronRight className="shrink-0 text-[var(--brass)]" size={15}/>
       </button>
     )}</div> : <p className="py-5 text-sm text-[var(--muted)]">No items match these filters.</p>}
-    {results.length > limit && <Button type="button" className="mt-3" onClick={() => setLimit(limit+BATCH_SIZE)}>Show more ({results.length-limit})</Button>}
+    {results.length>0 && <nav aria-label="Catalog pages" className="mt-3 flex items-center justify-between gap-2">
+      <Button type="button" aria-label="Previous catalog page" disabled={currentPage===0} onClick={()=>setPage(currentPage-1)}><ChevronLeft size={17}/></Button>
+      <span role="status" className="text-sm text-[var(--muted)]">Page {currentPage+1} of {lastPage+1} · {results.length} items</span>
+      <Button type="button" aria-label="Next catalog page" disabled={currentPage===lastPage} onClick={()=>setPage(currentPage+1)}><ChevronRight size={17}/></Button>
+    </nav>}
 
     {selected && !editing && <Modal title={selected.name} onClose={() => { if (!saving) setSelectedId(''); }}>
       <div className="grid gap-4">

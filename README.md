@@ -41,3 +41,5 @@ See [Phase 3 equipment effects](docs/equipment-effects-phase-3.md) for modifier 
 See [Phases 4 and 5: guided item creation](docs/item-creator-phases-4-5.md) for the wizard, read-only equipment testing, persistence, and the release gate.
 
 See [Phase 6: workbook operation and release](docs/item-workbook-phase-6.md) for import, export, recovery, and the staged database checklist.
+
+See [Final item system polish](docs/item-system-final-polish.md) for the catalog, import review, book spacing, and the narrow follow-up SQL.
