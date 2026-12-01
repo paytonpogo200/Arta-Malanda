@@ -29,7 +29,9 @@ export function blockElement(block: PageBlock) {
     if (child.type==='hardBreak') { element.append(document.createElement('br')); continue; }
     let text: Node = document.createTextNode(child.text ?? '');
     for (const mark of child.marks ?? []) {
-      const wrapper = document.createElement(mark.type==='bold' ? 'strong' : mark.type==='italic' ? 'em' : 'u'); wrapper.append(text); text = wrapper;
+      const wrapper = document.createElement(mark.type==='fontSize' ? 'span' : mark.type==='bold' ? 'strong' : mark.type==='italic' ? 'em' : 'u');
+      if(mark.type==='fontSize') wrapper.dataset.bookSize=String(mark.attrs?.size);
+      wrapper.append(text); text = wrapper;
     }
     element.append(text);
   }

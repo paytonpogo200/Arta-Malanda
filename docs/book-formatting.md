@@ -8,6 +8,16 @@ The editor uses [Tiptap's React integration](https://tiptap.dev/docs/editor/gett
 
 The rich editor is lazy-loaded only when a book is edited; ordinary inventory and shop browsing do not eagerly load its editing engine.
 
+### Five Font Sizes
+
+The compact Font Size selector adds exactly five presets: 1 = 12px, 2 = 14px, 3 = 16px, 4 = 18px, and 5 = 20px at the site's normal 16px root. Sizes use rem units to respect browser font settings. Size 3 retains the original 1rem body text and 1.72 line height; existing text without a size mark is unchanged. Selecting Size 3 removes the explicit size mark rather than rewriting ordinary text. Heading levels and their existing default sizes remain independent.
+
+Sizes 1 through 5 use proportional line heights of 1.64, 1.68, 1.72, 1.76, and 1.8. The normal paragraph baseline remains a minimum for mixed small/normal text; larger spans expand the line box to prevent overlap. Existing paragraph margins and book dimensions are unchanged. The renderer and measurement elements share these exact styles, so smaller text fits more words and larger text flows onto more presentation pages. Authored page boundaries, blank leaves, covers, and stored text are untouched.
+
+The existing Tiptap architecture gains a small `src/components/books/FontSize.ts` mark, not a dependency or new editor. `BookEditor.tsx`, `BookReader.tsx`, `content.ts`, `pagination.ts`, and scoped styles support the mark end to end. SQL Part 1's existing validator accepts only the five numeric presets; no new columns or bulk migration are needed. Apply updated Part 1 before saving sized text (Part 2 has no changes in this follow-up). An older validator rejects the save and leaves the draft open rather than losing formatting.
+
+The follow-up passed 19 database/logic tests and 12 desktop/mobile browser scenarios. Tests cover all five computed sizes, default equivalence, selected text, typing inheritance, mixed existing marks, persistence, invalid-size rejection, and measured long-book pagination at desktop and 320px mobile widths. Size 5 produced more pages than Size 1 with every word retained. Existing blank pages, covers, headings, lists, and legacy text checks remain passing. These are isolated test books, not edits to live campaign books. Pagination remains read-time measurement with debounced resizing, not full-book repagination on each editor keystroke.
+
 ## Existing Books
 
 Existing library books use `market_products.document_pages` (an explicit JSON array of strings) and `document_content` (plain text). Carried books previously used `inventory_items.item_description`. Page delimiters in plain text are form feeds or `--- page ---` separators; these are not HTML or Markdown documents.

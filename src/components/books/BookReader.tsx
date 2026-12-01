@@ -10,7 +10,7 @@ export { pagesFromBookContent, bookContentFromPages } from '@/features/books/con
 function Inline({ node }: { node: BookNode }) {
   if (node.type==='hardBreak') return <br />;
   let content: ReactNode = node.text ?? '';
-  for (const mark of node.marks ?? []) content = mark.type==='bold' ? <strong>{content}</strong> : mark.type==='italic' ? <em>{content}</em> : <u>{content}</u>;
+  for (const mark of node.marks ?? []) content = mark.type==='fontSize' ? <span data-book-size={mark.attrs?.size}>{content}</span> : mark.type==='bold' ? <strong>{content}</strong> : mark.type==='italic' ? <em>{content}</em> : <u>{content}</u>;
   return content;
 }
 function Block({ block }: { block: PageBlock }) {

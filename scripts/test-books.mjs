@@ -168,4 +168,24 @@ test('legacy writes advance revisions and cannot be silently overwritten by a st
   await assert.rejects(()=>db.query('select public.save_library_book($1,$2,null,$3::jsonb)',['dm',id(200),JSON.stringify({bookData:model.resolveBook(null,['Old draft']),expectedBookRevision:0})]),/changed in another window/);
   assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(200)]),['Changed in an older tab']);
 });
+test('all five preset sizes round-trip with mixed marks without changing text, pages, or cover',async()=>{
+  const doc={type:'doc',content:[{type:'paragraph',content:model.BOOK_FONT_SIZES.map(size=>({type:'text',text:`Size ${size}. `,marks:[{type:'fontSize',attrs:{size}},{type:'bold'},{type:'italic'},{type:'underline'}]}))}]};
+  const book={version:1,coverColor:'#294837',pages:[{kind:'rich',doc},{kind:'plain',text:''},{kind:'plain',text:'Untouched\r\n\r\nLast leaf'}]};
+  assert.deepEqual(model.readBookData(book),book);
+  await db.query('select public.save_library_book($1,null,$2,$3::jsonb)',['dm',id(20),JSON.stringify({name:'Font Size Test',kind:'document',section:'Shelf',bookData:book,documentPages:model.bookPagesText(book),documentContent:model.bookContentFromPages(model.bookPagesText(book)),documentVisibility:'government'})]);
+  const saved=(await db.query("select book_data,document_pages from public.market_products where item_name='Font Size Test'")).rows[0];
+  assert.deepEqual(saved.book_data,book);assert.deepEqual(saved.document_pages,model.bookPagesText(book));
+  assert.equal(saved.document_pages[0],'Size 1. Size 2. Size 3. Size 4. Size 5. ');
+});
+
+test('font sizes accept only five numeric presets and reject arbitrary styling without any rewrite',async()=>{
+  const old=(await db.query('select * from public.market_products where id=$1',[id(105)])).rows[0];
+  for(const attrs of [{size:0},{size:6},{size:1.5},{size:'5'},{size:5,color:'red'},{size:5,style:'position:fixed'},{}]){
+    const book={version:1,coverColor:model.DEFAULT_COVER,pages:[{kind:'rich',doc:{type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Safe text',marks:[{type:'fontSize',attrs}]}]}]}}]};
+    assert.equal(model.readBookData(book),null);
+    await assert.rejects(()=>save(id(105),book),/Unsupported text mark/);
+  }
+  assert.deepEqual((await db.query('select * from public.market_products where id=$1',[id(105)])).rows[0],old);
+});
+
 test.after(async()=>db.close());

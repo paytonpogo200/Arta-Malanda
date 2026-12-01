@@ -167,7 +167,10 @@ begin
   if p_node ? 'marks' then
     if v_type<>'text' or jsonb_typeof(p_node->'marks') is distinct from 'array' then raise exception 'Invalid text marks.'; end if;
     for v_mark in select value from jsonb_array_elements(p_node->'marks') loop
-      if v_mark not in ('{"type":"bold"}'::jsonb,'{"type":"italic"}'::jsonb,'{"type":"underline"}'::jsonb) then raise exception 'Unsupported text mark.'; end if;
+      if v_mark not in ('{"type":"bold"}'::jsonb,'{"type":"italic"}'::jsonb,'{"type":"underline"}'::jsonb,
+        '{"type":"fontSize","attrs":{"size":1}}'::jsonb,'{"type":"fontSize","attrs":{"size":2}}'::jsonb,
+        '{"type":"fontSize","attrs":{"size":3}}'::jsonb,'{"type":"fontSize","attrs":{"size":4}}'::jsonb,
+        '{"type":"fontSize","attrs":{"size":5}}'::jsonb) then raise exception 'Unsupported text mark.'; end if;
     end loop;
   end if;
   v_attrs := coalesce(p_node->'attrs','{}'::jsonb);

@@ -2,11 +2,12 @@ export type BookNode = {
   type: 'doc' | 'paragraph' | 'heading' | 'bulletList' | 'orderedList' | 'listItem' | 'text' | 'hardBreak';
   text?: string;
   attrs?: { level?: number; textAlign?: 'left' | 'center' | 'right' | 'justify'; start?: number };
-  marks?: { type: 'bold' | 'italic' | 'underline' }[];
+  marks?: { type: 'bold' | 'italic' | 'underline' | 'fontSize'; attrs?: { size: number } }[];
   content?: BookNode[];
 };
 export type BookPage = { kind: 'plain'; text: string } | { kind: 'rich'; doc: BookNode; newline?: '\n' | '\r\n' };
 export type BookData = { version: 1; coverColor: string; pages: BookPage[]; author?: string };
+export const BOOK_FONT_SIZES = [1,2,3,4,5] as const;
 export function editableDocument(text: string): BookNode {
   return { type: 'doc',content: text.split(/\r?\n/).map((line) => ({ type: 'paragraph',content: line ? [{ type: 'text',text: line }] : [] })) };
 }
@@ -56,7 +57,9 @@ export function readBookData(value: unknown): BookData | null {
 export function validateNode(node: BookNode, depth = 0): void {
   if (!node || depth > 40 || !['doc','paragraph','heading','bulletList','orderedList','listItem','text','hardBreak'].includes(node.type)) throw new Error('Unsupported book formatting.');
   if (node.type === 'text' && typeof node.text !== 'string') throw new Error('Invalid book text.');
-  if (node.marks?.some((mark) => !['bold','italic','underline'].includes(mark.type))) throw new Error('Unsupported text style.');
+  if (node.marks?.some((mark) => mark.type==='fontSize'
+    ? !BOOK_FONT_SIZES.some(size=>size===mark.attrs?.size) || Object.keys(mark.attrs ?? {}).some(key=>key!=='size')
+    : !['bold','italic','underline'].includes(mark.type) || mark.attrs!==undefined)) throw new Error('Unsupported text style.');
   if (node.attrs?.textAlign && !['left','center','right','justify'].includes(node.attrs.textAlign)) throw new Error('Unsupported alignment.');
   if (node.type === 'heading' && ![1,2,3].includes(node.attrs?.level ?? 0)) throw new Error('Unsupported heading.');
   for (const child of node.content ?? []) validateNode(child, depth + 1);

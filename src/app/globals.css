@@ -527,6 +527,11 @@ h3,
   display: flow-root;
 }
 .book-rich-text p { margin: 0 0 .7rem; min-height: 1.72em; }
+.book-rich-text [data-book-size="1"] { font-size: .75rem; line-height: 1.64; }
+.book-rich-text [data-book-size="2"] { font-size: .875rem; line-height: 1.68; }
+.book-rich-text [data-book-size="3"] { font-size: 1rem; line-height: 1.72; }
+.book-rich-text [data-book-size="4"] { font-size: 1.125rem; line-height: 1.76; }
+.book-rich-text [data-book-size="5"] { font-size: 1.25rem; line-height: 1.8; }
 .book-rich-text, .book-rich-text * { user-select: text; -webkit-user-select: text; }
 .book-rich-text h1, .book-rich-text h2, .book-rich-text h3 { font-family: Georgia,serif; line-height: 1.25; font-weight: 700; margin: .2rem 0 .75rem; break-after: avoid; }
 .book-rich-text h1 { font-size: 1.75rem; }.book-rich-text h2 { font-size: 1.4rem; }.book-rich-text h3 { font-size: 1.15rem; }
@@ -543,6 +548,7 @@ h3,
 .book-format-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: .45rem; border: 1px solid var(--line); border-radius: 6px 6px 0 0; background: #29170c; color: var(--paper); }
 .book-format-toolbar button { width: 34px; height: 34px; flex-shrink: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 4px; }.book-format-toolbar button[aria-pressed=true] { background: #6d4a2c; border-color: var(--brass); }.book-format-toolbar button:disabled { opacity: .35; }.book-format-toolbar button:focus-visible { outline: 2px solid var(--brass); }
 .book-format-toolbar select { font: inherit; font-size: .8rem; max-width: 9rem; min-height: 34px; background: #21140b; color: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: .2rem; }
+.book-font-size { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; padding: 0 .25rem; }.book-font-size select { min-width: 2.6rem; }
 .book-editor-content { min-height: 15rem; padding: 1.2rem; background: #f2dfb6; border: 1px solid #9b784a; border-radius: 0 0 6px 6px; outline: none; }.book-editor-content:focus { border-color: var(--brass); box-shadow: 0 0 0 2px #e0a64e66; }
 .book-editor-pages { display: grid; gap: 1rem; min-width: 0; max-height: 55svh; overflow-y: auto; scroll-padding: .5rem; padding: 2px; }
 .book-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .65rem; border-top: 1px solid var(--line); background: #29170c; color: var(--muted); font-size: .8rem; }.book-editor-footer button { display: inline-flex; align-items: center; gap: .4rem; }

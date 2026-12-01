@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TextAlign from '@tiptap/extension-text-align';
+import { FontSize } from './FontSize';
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Check, Eraser, Italic, List, ListOrdered, Plus, Redo2, Trash2, Underline, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { COVER_PRESETS, clearBookDraft, editableDocument, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
+import { BOOK_FONT_SIZES, COVER_PRESETS, clearBookDraft, editableDocument, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
 
 function PageEditor({ page, index, onChange, autoFocus }: { page: BookPage; index: number; onChange: (page: BookPage) => void; autoFocus: boolean }) {
   const callback = useRef(onChange); const original = useRef(page);
@@ -15,7 +16,7 @@ function PageEditor({ page, index, onChange, autoFocus }: { page: BookPage; inde
     immediatelyRender: false,
     shouldRerenderOnTransaction: true,
     autofocus: autoFocus ? 'start' : false,
-    extensions: [StarterKit.configure({ heading: { levels: [1,2,3] }, blockquote: false, code: false, codeBlock: false, horizontalRule: false, strike: false, link: false, trailingNode: false }), TextAlign.configure({ types: ['heading','paragraph'],defaultAlignment: 'left' })],
+    extensions: [StarterKit.configure({ heading: { levels: [1,2,3] }, blockquote: false, code: false, codeBlock: false, horizontalRule: false, strike: false, link: false, trailingNode: false }), TextAlign.configure({ types: ['heading','paragraph'],defaultAlignment: 'left' }), FontSize],
     content: page.kind === 'plain' ? editableDocument(page.text) : page.doc,
     editorProps: { attributes: { class: 'book-rich-text book-editor-content', 'aria-label': `Page ${index+1} text`, role: 'textbox', 'aria-multiline': 'true', lang: 'en' } },
     onUpdate: ({ editor: current }) => callback.current({ kind: 'rich', doc: current.getJSON() as BookNode, newline: pageText(original.current).includes('\r\n') ? '\r\n' : '\n' }),
@@ -36,6 +37,11 @@ function PageEditor({ page, index, onChange, autoFocus }: { page: BookPage; inde
     <select aria-label={`Page ${index+1} text style`} value={[1,2,3].find((level) => editor.isActive('heading',{ level })) ?? 0} onChange={(event) => {
       const level = Number(event.target.value); if (level) editor.chain().focus().setHeading({ level: level as 1|2|3 }).run(); else editor.chain().focus().setParagraph().run();
     }}><option value={0}>Paragraph</option><option value={1}>Heading 1</option><option value={2}>Heading 2</option><option value={3}>Heading 3</option></select>
+    <label className="book-font-size">Font Size<select aria-label={`Page ${index+1} font size`} value={editor.getAttributes('fontSize').size ?? 3} onChange={event=>{
+      const size=Number(event.target.value);
+      if(size===3) editor.chain().focus().unsetMark('fontSize').run();
+      else editor.chain().focus().setMark('fontSize',{size}).run();
+    }}>{BOOK_FONT_SIZES.map(size=><option key={size} value={size}>{size}</option>)}</select></label>
     {tools.map(({ name, icon: Icon, run, ...tool }) => <button key={name} type="button" title={name} aria-label={name} aria-pressed={'active' in tool ? tool.active : undefined} disabled={'disabled' in tool ? tool.disabled : false} onMouseDown={(event) => event.preventDefault()} onClick={run}><Icon size={17} /></button>)}
   </div><EditorContent editor={editor} /></div>;
 }

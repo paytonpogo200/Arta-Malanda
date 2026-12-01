@@ -160,6 +160,47 @@ try{
     await choose(5);const long=await allText();assert.equal(long.get(0),legacyBooks[5].pages[0]);
     assert.equal(await page.evaluate(()=>Boolean(window.hacked)),false);
   });
+  await check('five font sizes keep the original default, selection, inheritance and save/reload behavior',async()=>{
+    await choose(4);assert.equal(await page.locator('.book-read-body p').first().evaluate(node=>getComputedStyle(node).fontSize),'16px');
+    await choose(0);await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+    const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});const size=page.getByLabel('Page 1 font size',{exact:true});
+    const original=await editor.innerText();await editor.click();await editor.press('Control+a');await page.getByLabel('Page 1 text style',{exact:true}).selectOption('0');
+    assert.deepEqual(await size.locator('option').allTextContents(),['1','2','3','4','5']);
+    for(const [option,pixels]of [[1,12],[2,14],[3,16],[4,18],[5,20]]){
+      await size.selectOption(String(option));
+      assert.equal(await size.inputValue(),String(option));
+      assert.equal(await editor.locator(option===3 ? 'p' : `[data-book-size="${option}"]`).first().evaluate(node=>parseFloat(getComputedStyle(node).fontSize)),pixels);
+      assert.equal(await editor.innerText(),original);
+    }
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    assert.equal(await page.locator('.book-read-body [data-book-size="5"]').first().evaluate(node=>getComputedStyle(node).fontSize),'20px');
+    await page.reload();await readerReady();await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+    const word=await editor.evaluate(node=>{const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);const text=walker.nextNode();const range=document.createRange();range.setStart(text,0);range.setEnd(text,2);const r=range.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};});
+    await page.mouse.move(word.x+.1,word.y+word.height/2);await page.mouse.down();await page.mouse.move(word.x+word.width-.1,word.y+word.height/2,{steps:6});await page.mouse.up();
+    assert.equal(await page.evaluate(()=>getSelection().toString()),original.slice(0,2));
+    await size.selectOption('1');assert.equal(await editor.locator('[data-book-size="1"]').textContent(),original.slice(0,2));
+    assert((await editor.locator('[data-book-size="5"]').allTextContents()).join('').length>2);
+    await editor.press('Control+Home');await editor.press('ArrowRight');await editor.press('Q');
+    assert((await editor.locator('[data-book-size="1"]').allTextContents()).join('').includes('Q'));
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    assert.equal(await page.locator('.book-read-body [data-book-size="1"]').first().evaluate(node=>getComputedStyle(node).fontSize),'12px');
+    assert.equal(await page.locator('.book-read-body [data-book-size="5"]').first().evaluate(node=>getComputedStyle(node).fontSize),'20px');
+    await page.screenshot({path:path.join(output,'mixed-font-sizes.png'),fullPage:true});
+  });
+  await check('font-size pagination uses measured page space and preserves every word for small and large text',async()=>{
+    await choose(3);let small;
+    for(const option of [1,5]){
+      await page.getByRole('button',{name:'Edit Book',exact:true}).click();const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
+      await editor.click();await editor.press('Control+a');await page.getByLabel('Page 1 text style',{exact:true}).selectOption('0');await page.getByLabel('Page 1 font size',{exact:true}).selectOption(String(option));
+      await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+      const count=Number(await page.locator('.book-reader').getAttribute('data-rendered-pages'));
+      const contents=await allText();assert.equal(contents.get(0).replace(/\s/g,''),legacyBooks[3].pages[0].replace(/\s/g,''));
+      if(option===1)small=count;else assert(count>small,`Size 5 (${count}) should need more pages than Size 1 (${small})`);
+      assert.deepEqual(await scalar('select document_pages from public.market_products where id=$1',[id(103)]),legacyBooks[3].pages);
+    }
+    await page.setViewportSize({width:320,height:844});await choose(3);await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,150)));await allText();
+    await page.setViewportSize({width:1280,height:1000});
+  });
   await check('mobile pages and formatting controls fit 390 and 320 pixels without clipping',async()=>{
     for(const width of [390,320]){
       await page.setViewportSize({width,height:844});await choose(0);
