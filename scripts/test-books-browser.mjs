@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { booksDatabase,legacyBooks,id } from './test-support/books-database.mjs';
+import { bookLayoutSnapshot } from './test-support/book-layout-probe.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const output=path.join(root,'outputs','books-browser');fs.mkdirSync(output,{recursive:true});
@@ -40,17 +41,33 @@ async function wait(check,label,timeout=60000){const until=Date.now()+timeout;wh
 async function check(label,fn){await fn();checks.push(label);console.log(`PASS ${label}`);}
 async function readerReady(){await page.locator('.book-reader[aria-busy=false]').waitFor();}
 async function choose(index){await page.getByLabel('Fixture book',{exact:true}).selectOption(String(index));await readerReady();}
+function sameLayout(actual,expected,label){
+  fs.writeFileSync(path.join(output,'layout-actual.json'),JSON.stringify(actual));fs.writeFileSync(path.join(output,'layout-expected.json'),JSON.stringify(expected));
+  for(const key of ['width','height','step'])assert(Math.abs(actual[key]-expected[key])<.1,`${label}: ${key}`);
+  assert.equal(actual.columns.length,expected.columns.length,`${label}: page count`);
+  for(let column=0;column<actual.columns.length;column++){
+    const a=actual.columns[column],b=expected.columns[column];assert.equal(a.text,b.text,`${label}: page ${column+1} text`);assert.equal(a.glyphs.length,b.glyphs.length);
+    for(let index=0;index<a.glyphs.length;index++){
+      assert.equal(a.glyphs[index].text,b.glyphs[index].text);
+      for(const key of ['x','y','width','height'])assert(Math.abs(a.glyphs[index][key]-b.glyphs[index][key])<.2,`${label}: page ${column+1}, glyph ${index}, ${key}: ${a.glyphs[index][key]} vs ${b.glyphs[index][key]}`);
+    }
+  }
+}
 async function allText(){
   await page.evaluate(()=>document.fonts.ready);
-  const bySource=new Map();
+  const bySource=new Map(),snapshots=new Map(),visited=new Set();
   const trace=[];
   for(let turn=0;turn<300;turn++){
-    assert(await page.locator('.book-read-body').evaluateAll(nodes=>nodes.every(node=>node.scrollHeight<=node.clientHeight+2 && node.scrollWidth<=node.clientWidth+1)),'reading content exceeds its measured page');
-    const pages=await page.locator('.book-page[data-source-page]').evaluateAll(nodes=>nodes.map(node=>({source:Number(node.dataset.sourcePage),text:[...node.querySelectorAll('.book-read-body > *')].map(block=>{
-      function text(n){if(n.nodeType===Node.TEXT_NODE)return n.textContent;if(n.nodeName==='BR')return '\n';return [...n.childNodes].map(text).join('');}
-      return text(block);
-    }).join('\n')})));
-    trace.push({pages,label:await page.locator('.book-pagination > span').textContent(),size:await page.locator('.book-read-body').first().boundingBox()});
+    const pages=[];
+    for(const body of await page.locator('.book-read-body').all()){
+      const {source,column}=await body.evaluate(node=>({source:Number(node.closest('[data-source-page]').dataset.sourcePage),column:Number(node.dataset.visibleColumn)}));
+      if(!snapshots.has(source))snapshots.set(source,await body.evaluate(bookLayoutSnapshot));
+      const snapshot=snapshots.get(source),leaf=snapshot.columns[column];assert(leaf,`Missing column ${column}`);
+      assert(leaf.glyphs.every(g=>g.x>=-1 && g.y>=-1 && g.x+g.width<=snapshot.width+1 && g.y+g.height<=snapshot.height+1),`Native column ${column} exceeds page bounds`);
+      assert(!visited.has(`${source}:${column}`),'duplicated reading column');visited.add(`${source}:${column}`);
+      pages.push({source,text:leaf.text});
+    }
+    trace.push({pages,label:await page.locator('.book-pagination > span').textContent(),size:await page.locator('.book-read-body').count() ? await page.locator('.book-read-body').first().boundingBox() : null});
     for(const entry of pages)bySource.set(entry.source,(bySource.get(entry.source) ?? '')+entry.text);
     if(await page.getByLabel('Next spread',{exact:true}).isDisabled())break;
     const label=await page.locator('.book-pagination > span').textContent();
@@ -105,7 +122,7 @@ try{
     await section.getByRole('button',{name:'Numbered list',exact:true}).click();await editor.pressSequentially('Ordered entry');
     assert.equal(await editor.locator('ol li').count(),1);
     await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();await page.getByLabel('Next spread',{exact:true}).click();
-    assert.equal(await page.locator('.book-list-item[data-marker="\u2022"]').count(),2);assert.equal(await page.locator('.book-list-item[data-marker="1."]').count(),1);
+    assert.equal(await page.locator('.book-read-body ul li').count(),2);assert.equal(await page.locator('.book-read-body ol li').count(),1);
     await page.reload();await readerReady();await page.getByRole('button',{name:'Edit Book',exact:true}).click();assert.equal(await page.locator('.book-editor-content ul li').count(),2);
   });
   await check('failed saves retain drafts, retry works, and cover-only edits preserve all text',async()=>{
@@ -200,6 +217,61 @@ try{
     }
     await page.setViewportSize({width:320,height:844});await choose(3);await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,150)));await allText();
     await page.setViewportSize({width:1280,height:1000});
+  });
+  await check('long-book typing across boundaries keeps cursor and undo, and every saved glyph matches the editor',async()=>{
+    await page.setViewportSize({width:1280,height:1000});await choose(3);await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+    const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});await page.locator('.book-writing-strip[aria-busy=false]').waitFor();
+    const before=await editor.evaluate(bookLayoutSnapshot);await editor.press('Control+End');await editor.pressSequentially(' Boundary writing.',{delay:5});
+    const typed=await editor.evaluate(bookLayoutSnapshot);assert(typed.columns.map(c=>c.text).join('').endsWith(' Boundary writing.'));
+    assert(await editor.evaluate(node=>node.contains(getSelection()?.focusNode)),'typing lost the editor selection');
+    assert(await editor.evaluate(node=>{const selection=getSelection();const range=selection.getRangeAt(0);const caret=range.getBoundingClientRect(),viewport=node.closest('.book-canvas-viewport').getBoundingClientRect();return caret.right>=viewport.left-1 && caret.left<=viewport.right+1;}),'caret is outside the horizontal editing window');
+    await editor.press('Control+z');assert.equal((await editor.evaluate(bookLayoutSnapshot)).columns.map(c=>c.text).join(''),before.columns.map(c=>c.text).join(''));
+    await editor.press('Control+Shift+z');const expected=await editor.evaluate(bookLayoutSnapshot);sameLayout(expected,typed,'redo');
+    await page.screenshot({path:path.join(output,'wysiwyg-editor-long.png'),fullPage:true});
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,'reader after save');
+    await page.screenshot({path:path.join(output,'wysiwyg-reader-long.png'),fullPage:true});
+    const count=await page.locator('.book-reader').getAttribute('data-rendered-pages');
+    for(const width of [390,320]){
+      await page.setViewportSize({width,height:844});await page.evaluate(()=>new Promise(r=>setTimeout(r,120)));
+      assert.equal(await page.locator('.book-reader').getAttribute('data-rendered-pages'),count);
+      sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,`reader ${width}`);
+    }
+    await page.getByRole('button',{name:'Actual page size',exact:true}).click();
+    sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,'actual-size reader');
+    await page.getByRole('button',{name:'Pan to next pages',exact:true}).click();
+    await wait(async()=>await page.locator('.book-canvas-viewport').evaluate(node=>node.scrollLeft>0),'actual-size panning');
+    await page.getByRole('button',{name:'Fit pages',exact:true}).click();
+    sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,'fit-size reader');
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.locator('.book-writing-strip[aria-busy=false]').waitFor();
+    sameLayout(await editor.evaluate(bookLayoutSnapshot),expected,'reopened mobile editor');
+    await page.setViewportSize({width:1280,height:1000});
+  });
+  await check('headings, mixed sizes, lists and hard breaks share exact native page and line breaks',async()=>{
+    await choose(4);const before=await scalar('select document_pages from public.market_products where id=$1',[id(104)]);
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();const section=page.locator('.book-editor-page').first(),editor=section.getByRole('textbox');
+    await editor.click();await editor.press('Control+a');await page.keyboard.insertText('The Field Notes');
+    await section.getByLabel('Page 1 text style',{exact:true}).selectOption('1');await section.getByRole('button',{name:'Align center',exact:true}).click();
+    await editor.press('Control+End');await editor.press('Enter');await section.getByLabel('Page 1 text style',{exact:true}).selectOption('0');await section.getByRole('button',{name:'Align left',exact:true}).click();
+    await section.getByRole('button',{name:'Bullet list',exact:true}).click();
+    for(let i=0;i<8;i++){
+      await section.getByLabel('Page 1 font size',{exact:true}).selectOption(String(i%5+1));
+      await page.keyboard.insertText(`Entry ${i+1}: ${'The winding road, a quiet warning, and a promise kept. '.repeat(5)}`);
+      if(i<7)await editor.press('Enter');
+    }
+    await editor.press('Enter');await editor.press('Enter');await section.getByRole('button',{name:'Numbered list',exact:true}).click();
+    await page.keyboard.insertText('A numbered conclusion.');await editor.press('Enter');await page.keyboard.insertText('A second conclusion.');await editor.press('Enter');await editor.press('Enter');
+    await section.getByRole('button',{name:'Align right',exact:true}).click();await page.keyboard.insertText('Last paragraph');await editor.press('Shift+Enter');await page.keyboard.insertText('An intentional hard break.');
+    await page.locator('.book-writing-strip[aria-busy=false]').first().waitFor();const expected=await editor.evaluate(bookLayoutSnapshot);assert(expected.columns.length>2);
+    await section.locator('.book-canvas-viewport').evaluate(node=>{node.scrollLeft=0;});
+    await page.screenshot({path:path.join(output,'wysiwyg-editor-rich.png'),fullPage:true});
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,'formatted reader');
+    await page.screenshot({path:path.join(output,'wysiwyg-reader-rich.png'),fullPage:true});
+    const text=await allText();assert.equal(text.get(0),expected.columns.map(c=>c.text).join(''));
+    const after=await scalar('select document_pages from public.market_products where id=$1',[id(104)]);assert.deepEqual(after.slice(1),before.slice(1));
+    await page.reload();await readerReady();await choose(4);sameLayout(await page.locator('.book-read-body').first().evaluate(bookLayoutSnapshot),expected,'formatted reload');
+    await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.locator('.book-writing-strip[aria-busy=false]').first().waitFor();sameLayout(await page.locator('.book-editor-content').first().evaluate(bookLayoutSnapshot),expected,'formatted reopened editor');
   });
   await check('mobile pages and formatting controls fit 390 and 320 pixels without clipping',async()=>{
     for(const width of [390,320]){

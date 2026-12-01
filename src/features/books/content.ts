@@ -26,14 +26,6 @@ export function pagesFromBookContent(content: string) {
   return content.split(/\r?\n\r?\n--- page ---\r?\n\r?\n|\r?\n[ \t]*---+[ \t]*page[ \t]*---+[ \t]*\r?\n|\f/gi);
 }
 export function bookContentFromPages(pages: string[]) { return pages.join('\n\n--- page ---\n\n'); }
-export function plainDocument(text: string): BookNode {
-  const content: BookNode[] = [];
-  text.split(/\r?\n/).forEach((line, index) => {
-    if (index) content.push({ type: 'hardBreak' });
-    if (line) content.push({ type: 'text', text: line });
-  });
-  return { type: 'doc', content: [{ type: 'paragraph', content }] };
-}
 export function nodeText(node: BookNode): string {
   if (node.type === 'text') return node.text ?? '';
   if (node.type === 'hardBreak') return '\n';
@@ -73,18 +65,4 @@ export function coverStyle(color = DEFAULT_COVER) {
   const luminance = (channel: number) => channel <= .04045 ? channel / 12.92 : ((channel+.055)/1.055)**2.4;
   const light = .2126*luminance(r)+.7152*luminance(g)+.0722*luminance(b) > .4;
   return { '--book-cover-color': safe, '--book-cover-ink': light ? '#21150b' : '#f3e5c7', '--book-cover-metal': light ? '#493017' : '#e8b765', '--book-title-backdrop': light ? '#ffffffc4' : 'transparent' } as React.CSSProperties;
-}
-
-export type PageBlock = { node: BookNode; depth: number; list?: 'bullet' | 'number'; number?: number; continuation?: boolean };
-export function pageBlocks(page: BookPage): PageBlock[] {
-  const blocks: PageBlock[] = [];
-  function visit(node: BookNode, depth = 0, list?: 'bullet' | 'number', number?: number) {
-    if (node.type === 'bulletList' || node.type === 'orderedList') {
-      (node.content ?? []).forEach((item,index) => {
-        (item.content ?? []).forEach((child,part) => visit(child, depth+1, part === 0 ? node.type === 'bulletList' ? 'bullet' : 'number' : undefined, (node.attrs?.start ?? 1)+index));
-      });
-    } else blocks.push({ node, depth, list, number });
-  }
-  for (const node of (page.kind === 'plain' ? plainDocument(page.text) : page.doc).content ?? []) visit(node);
-  return blocks;
 }

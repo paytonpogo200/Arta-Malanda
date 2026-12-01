@@ -3,28 +3,11 @@
 import { BookOpen, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/Button';
-import { coverStyle, pageBlocks, resolveBook, type BookData, type BookNode, type PageBlock } from '@/features/books/content';
-import { paginateBook, type RenderedBookPage } from '@/features/books/pagination';
+import { coverStyle, resolveBook, type BookData, type BookPage } from '@/features/books/content';
+import { BookCanvas, BookDocument, BookPaper, useBookColumns } from './BookLayout';
+import type { ColumnLayout } from '@/features/books/pagination';
 export { pagesFromBookContent, bookContentFromPages } from '@/features/books/content';
 
-function Inline({ node }: { node: BookNode }) {
-  if (node.type==='hardBreak') return <br />;
-  let content: ReactNode = node.text ?? '';
-  for (const mark of node.marks ?? []) content = mark.type==='fontSize' ? <span data-book-size={mark.attrs?.size}>{content}</span> : mark.type==='bold' ? <strong>{content}</strong> : mark.type==='italic' ? <em>{content}</em> : <u>{content}</u>;
-  return content;
-}
-function Block({ block }: { block: PageBlock }) {
-  const children = (block.node.content ?? []).map((node,index) => <Inline key={index} node={node} />);
-  const attrs = { style: { textAlign: block.node.attrs?.textAlign ?? 'left', marginLeft: block.depth ? `${Math.min(block.depth,4)*1.15}em` : undefined }, className: block.list && !block.continuation ? 'book-list-item' : undefined,
-    'data-marker': block.list && !block.continuation ? block.list==='bullet' ? '\u2022' : `${block.number}.` : undefined };
-  const content = children.length ? children : <br />;
-  if (block.node.type==='heading') {
-    if (block.node.attrs?.level===1) return <h1 {...attrs}>{content}</h1>;
-    if (block.node.attrs?.level===2) return <h2 {...attrs}>{content}</h2>;
-    return <h3 {...attrs}>{content}</h3>;
-  }
-  return <p {...attrs}>{content}</p>;
-}
 export function BookCover({ title, author, color, back = false }: { title: string; author?: string; color?: string; back?: boolean }) {
   const displayTitle = title || 'Untitled Book';
   const size = displayTitle.length>80 ? 'book-title-small' : displayTitle.length>40 ? 'book-title-medium' : '';
@@ -58,9 +41,12 @@ export function BookCover({ title, author, color, back = false }: { title: strin
     {!back && <div className="book-cover-title-panel"><p className="book-cover-kicker">Bound Volume</p><h4 ref={titleNode} style={{fontSize}} className={`book-cover-title ${size}`}>{displayTitle}</h4>{author && <p className="book-cover-author">By {author}</p>}</div>}
   </div>;
 }
-function BookPageView({ page, number }: { page?: RenderedBookPage; number: number }) {
-  const blank = !page || !page.blocks.some((block) => (block.node.content ?? []).some((node) => node.type==='text' && node.text?.trim()));
-  return <article className="book-page" data-source-page={page?.source} aria-label={blank ? 'Empty page' : `Page ${number}`}><div className="book-page-content"><div className="book-rich-text book-read-body" lang="en">{page?.blocks.map((block,index) => <Block key={index} block={block} />)}</div>{!blank && <p className="book-page-number">{number}</p>}</div></article>;
+function MeasureSource({page,index,onMeasure}:{page:BookPage;index:number;onMeasure:(index:number,revision:string,layout:ColumnLayout)=>void}) {
+  const node=useRef<HTMLDivElement>(null);const revision=JSON.stringify(page);
+  const {layout,ready}=useBookColumns(node,revision);
+  const callback=useRef(onMeasure);useEffect(()=>{callback.current=onMeasure;},[onMeasure]);
+  useEffect(()=>{if(ready)callback.current(index,revision,layout);},[index,layout,ready,revision]);
+  return <div className="book-rich-text book-flow-columns" ref={node} lang="en"><BookDocument page={page}/></div>;
 }
 export function BookReader({ title, author, pages, bookData, spreadIndex, onSpreadChange, editableAction }: {
   title: string; author?: string; pages: string[]; bookData?: BookData | null; label?: string;
@@ -68,37 +54,27 @@ export function BookReader({ title, author, pages, bookData, spreadIndex, onSpre
 }) {
   const source = JSON.stringify({ bookData,pages });
   const book = useMemo(() => { const saved=JSON.parse(source); return resolveBook(saved.bookData,saved.pages); },[source]);
-  const shell = useRef<HTMLDivElement>(null); const measuring = useRef<HTMLDivElement>(null);
-  const [layout,setLayout] = useState<{ source: string; pages: RenderedBookPage[] }>({ source: '',pages: [] });
-  const ready = layout.source===source;
-  const rendered = ready ? layout.pages : book.pages.map((page,source) => ({ source,blocks: pageBlocks(page) }));
-  useEffect(() => {
-    const host = shell.current, measure = measuring.current;
-    if (!host || !measure) return;
-    let live = true; let fontsReady = false; let timer: ReturnType<typeof setTimeout>;
-    function update() {
-      if (!live || !fontsReady || !host || !measure) return;
-      const body = host.querySelector<HTMLElement>('.book-read-body');
-      if (!body?.clientWidth) return;
-      measure.style.width = `${Math.max(1,Math.floor(body.getBoundingClientRect().width)-1)}px`;
-      const height = parseFloat(getComputedStyle(body).height);
-      setLayout({ source,pages: paginateBook(book,measure,height) });
-    }
-    const resize = new ResizeObserver(() => { clearTimeout(timer); timer=setTimeout(update,60); });
-    resize.observe(host); void document.fonts.ready.then(() => { fontsReady=true; update(); });
-    return () => { live=false; clearTimeout(timer); resize.disconnect(); };
-  },[book,source]);
+  const [layouts,setLayouts]=useState<Record<number,{revision:string;value:ColumnLayout}>>({});
+  const ready=book.pages.every((page,index)=>layouts[index]?.revision===JSON.stringify(page));
+  const rendered=book.pages.flatMap((page,index)=>{
+    const layout=layouts[index]?.revision===JSON.stringify(page) ? layouts[index].value : {count:1,occupied:[]};
+    return Array.from({length:layout.count},(_,column)=>({source:index,column,blank:!layout.occupied.includes(column)}));
+  });
   const spreadCount = Math.ceil((rendered.length+2)/2);
   const safe = Math.min(Math.max(0,spreadIndex),spreadCount-1);
   const start = safe===0 ? 0 : 1+(safe-1)*2;
   const back = safe===spreadCount-1;
+  function pageView(index:number) {
+    const page=rendered[index];
+    return <BookPaper number={index+1} blank={!page || page.blank} source={page?.source} column={page?.column}>{page && <div className="book-rich-text book-flow-columns book-read-body" data-visible-column={page.column} style={{transform:`translateX(calc(-${page.column} * var(--book-page-width)))`}} lang="en"><BookDocument page={book.pages[page.source]}/></div>}</BookPaper>;
+  }
   return <div className="book-reader" data-rendered-pages={rendered.length} aria-busy={!ready}>
-    <div className="book-spread-shell" ref={shell}><div className="book-spread">
-      {safe===0 ? <BookCover title={title} author={author} color={book.coverColor} /> : <BookPageView page={rendered[start]} number={start+1} />}
-      {back ? <BookCover title={title} color={book.coverColor} back /> : <BookPageView page={rendered[safe===0 ? 0 : start+1]} number={safe===0 ? 1 : start+2} />}
-    </div></div>
+    <div className="book-spread-shell"><BookCanvas><div className="book-spread">
+      {safe===0 ? <BookCover title={title} author={author} color={book.coverColor} /> : pageView(start)}
+      {back ? <BookCover title={title} color={book.coverColor} back /> : pageView(safe===0 ? 0 : start+1)}
+    </div></BookCanvas></div>
     <div className="book-pagination"><Button type="button" disabled={safe===0} onClick={() => onSpreadChange(safe-1)} aria-label="Previous spread" title="Previous spread"><ChevronLeft size={18} /></Button><span>{back ? 'Back cover' : `Spread ${safe+1} / ${spreadCount}`}</span><Button type="button" disabled={back} onClick={() => onSpreadChange(safe+1)} aria-label="Next spread" title="Next spread"><ChevronRight size={18} /></Button></div>
     {editableAction && <div className="mt-3">{editableAction}</div>}
-    <div className="book-rich-text book-measure" ref={measuring} aria-hidden="true" lang="en" />
+    <div className="book-measure" aria-hidden="true">{book.pages.map((page,index)=><MeasureSource key={index} page={page} index={index} onMeasure={(index,revision,value)=>setLayouts(current=>({...current,[index]:{revision,value}}))}/>)}</div>
   </div>;
 }

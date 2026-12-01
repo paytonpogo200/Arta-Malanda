@@ -16,7 +16,7 @@ Sizes 1 through 5 use proportional line heights of 1.64, 1.68, 1.72, 1.76, and 1
 
 The existing Tiptap architecture gains a small `src/components/books/FontSize.ts` mark, not a dependency or new editor. `BookEditor.tsx`, `BookReader.tsx`, `content.ts`, `pagination.ts`, and scoped styles support the mark end to end. SQL Part 1's existing validator accepts only the five numeric presets; no new columns or bulk migration are needed. Apply updated Part 1 before saving sized text (Part 2 has no changes in this follow-up). An older validator rejects the save and leaves the draft open rather than losing formatting.
 
-The follow-up passed 19 database/logic tests and 12 desktop/mobile browser scenarios. Tests cover all five computed sizes, default equivalence, selected text, typing inheritance, mixed existing marks, persistence, invalid-size rejection, and measured long-book pagination at desktop and 320px mobile widths. Size 5 produced more pages than Size 1 with every word retained. Existing blank pages, covers, headings, lists, and legacy text checks remain passing. These are isolated test books, not edits to live campaign books. Pagination remains read-time measurement with debounced resizing, not full-book repagination on each editor keystroke.
+Tests cover all five computed sizes, default equivalence, selected text, typing inheritance, mixed existing marks, persistence, invalid-size rejection, and long-book pagination at desktop and 320px mobile widths. Size 5 produces more pages than Size 1 with every word retained. Existing blank pages, covers, headings, lists, and legacy text checks remain passing. These are isolated test books, not edits to live campaign books.
 
 ## Existing Books
 
@@ -46,16 +46,27 @@ Purchases copy complete book data, authored leaves, author, and cover before cha
 
 ## Rendering And Pagination
 
-Authored page boundaries are preserved. A long authored leaf may have presentation-only continuations; those continuations are never saved back into the book. Layout waits for fonts, then measures the actual reading width, line heights, headings, marks, lists, and page body height. Left and right pages have consistent content widths, including their border space. Resize triggers remeasurement rather than changing stored text.
+### Previous Mismatch
 
-Splits prefer whitespace and preserve all characters. Oversized unbroken words can continue at Unicode grapheme boundaries; the renderer uses wrapping/hyphenation without inserting characters into storage. List markers stay with their item, numbered lists keep their numbering, and continuation fragments do not repeat a bullet. Headings are kept with the start of following text where they can fit together. An overflow-safe reading body remains available during a viewport transition rather than silently clipping content.
+The old editor had fluid width, a growing writing area, and editor-only padding, while the reader repaginated into a smaller fixed-height body. Plain text became separate paragraphs in the editor but hard breaks in the reader. Lists were native list elements in editing but flattened, differently indented paragraphs in reading. Tiptap also injected `white-space: break-spaces` and disabled ligatures, while the reader used `pre-wrap` and browser-default ligatures. Actual glyph-coordinate comparisons reproduced different line wrapping until these typography rules were shared.
 
-Mobile retains the site's stacked book spread, with no false center gutter running through an individual page. Toolbar controls wrap instead of overflowing. Cover text switches contrast for light custom colors, and title sizing responds to its container rather than viewport-based font rules.
+### Shared Paper And Flow
+
+Both modes now use `BookLayout.tsx` and one CSS configuration, freezing the existing desktop reader reference at 30rem per paper leaf, a 25rem text-body height, 1.75rem outer padding, and 1.3rem inner padding. Content width is calculated once from those dimensions, including border space. Georgia, all five sizes, line heights, paragraph/heading margins, alignment, wrapping, ligature rules, list structure, and indentation are shared. Toolbars, focus outlines, zoom, and page navigation do not take space away from the text body.
+
+Browser-native fixed-height columns paginate the actual rich document in both modes. The old character/grapheme splitting and flattened-list rendering paths are removed. Native wrapping, heading break avoidance, and list continuation operate on the same markup/CSS, including empty paragraphs and terminal hard breaks. The reader's paper window selects an already-paginated column; it does not drop overflow or pretend a truncated document fits. Every column is reachable through navigation. Automated checks verify every non-whitespace glyph is inside its column's width and height.
+
+Each authored page boundary remains an explicit boundary. Long authored pages flow into additional presentation-only columns, without modifying the document or inserting paragraph/page nodes. Tiptap retains one continuous editor per authored section, so automatic page flow does not rebuild the document, move the logical cursor, or reset undo history. Page-count/occupancy bookkeeping is debounced by 50ms and scoped to the changed section. Native text flow itself is immediate. Unchanged read documents are memoized; no whole-book JavaScript splitting runs on each keystroke.
+
+The editing paper uses the same `BookPaper` as the reader, with page numbers outside the text body. Long sections show their actual page-number range. Add Page creates an intentional page break; removing a section warns that all of its overflow pages will be removed. Page-pan controls and Fit/Actual Size controls sit outside the paper. Mobile keeps stacked reader spreads and scales the same fixed-layout paper instead of changing its wrapping dimensions. Actual Size permits full-size text with horizontal panning.
+
+No content migration, schema change, dependency addition, or new SQL is needed for the WYSIWYG revision. Existing stored plain/rich content, titles, authors, colors, ownership, and save revisions remain untouched on opening. Plain pages use the same paragraph interpretation as the editor; this can change an old book's visual page count, but not its stored text, line-break sequence, or authored page order. Covers and binding blanks retain their established design and ending behavior.
 
 ## Files
 
 - `src/features/books/content.ts`: structured data, exact legacy compatibility, text projection, cover defaults/contrast.
-- `src/features/books/pagination.ts`: measured, non-destructive reading continuations.
+- `src/features/books/pagination.ts`: shared native-column counts and occupied-page measurement; no stored-text splitting.
+- `src/components/books/BookLayout.tsx`: common document rendering, fixed paper, native-column measurement, zoom and panning.
 - `src/components/books/BookEditor.tsx`: focused rich-text controls, authored pages, recovery, cover picker.
 - `src/components/books/BookReader.tsx`: shared covers, paper spreads, blank leaves, page navigation.
 - `src/components/cities/CitiesPanel.tsx`: library creation/editing/publishing, reader, cover-colored shelf cards.
@@ -66,7 +77,7 @@ Mobile retains the site's stacked book spread, with no false center gutter runni
 - `src/features/cities/data.ts`, `src/features/inventory/data.ts`, `src/lib/types.ts`: book metadata/revision normalization and types.
 - `src/app/globals.css`: scoped editor, pagination, paper, and cover styles.
 - `supabase/RUN_THIS_IN_SUPABASE_PART_1.sql` and `PART_2.sql`: schema, existing RPC corrections, validation, creation, and transfer preservation.
-- `scripts/test-books.mjs`, `scripts/test-books-browser.mjs`, and `scripts/test-support/books-*`: safe test fixtures and regression suites.
+- `scripts/test-books.mjs`, `scripts/test-books-browser.mjs`, and `scripts/test-support/books-*`: safe test fixtures and regression suites. `scripts/test-support/book-layout-probe.mjs` compares actual per-grapheme positions and column text.
 - `package.json` and lockfile: pinned editor dependencies and test commands.
 
 ## Tests And Installation
@@ -84,13 +95,15 @@ npm run build
 
 Book database tests execute the actual feature SQL/functions in isolated PGlite with fixtures for existing account, wallet, and placement dependencies. Browser tests use the actual editor/reader, actual Next book-update API, and those SQL functions through simulated Supabase transport. No production accounts or books are used. Tests cover preservation, save/reload, styles/lists/shortcuts, selection clearing, failure/recovery, measured bounds, covers, and 1280/390/320-pixel layouts. Screenshots/results are in ignored `outputs/books-browser`. The temporary browser-test page is removed on teardown and is not part of deployment.
 
-Results: 17 book database/logic tests and 10 book browser scenarios passed, including a missing-SQL deployment simulation that leaves the saved book untouched. The existing 14 scheduling database tests also passed. SQL validation, typechecking, unused-code checking, lint, and the production build passed. Desktop/mobile screenshots were visually inspected, including title fit and non-overlapping editor actions.
+Results: 19 book database/logic tests and 14 book browser scenarios passed, including a missing-SQL deployment simulation that leaves the saved book untouched. WYSIWYG comparisons check page width/height, exact per-column text, and every non-whitespace grapheme's x/y/width/height, normalized for zoom with 0.2px tolerance. Long text and mixed heading/list/font-size/hard-break documents match after save, reload, reopening the editor, and 1280/390/320px layouts. Typing at the end of a long paginated draft preserves selection, keeps the caret in the horizontal viewing window, and supports undo/redo. Fit/Actual Size and panning also preserve the same layout. Desktop/mobile screenshots were visually inspected. SQL validation, typechecking, unused-code checking, lint, and the production build passed.
 
-Apply SQL Part 1 then Part 2 in Supabase, deploy the matching application, and refresh open browser tabs. Confirm one existing display book and a safe new sale book in the live campaign, including a delegated editor, purchase into inventory, and movement to/from a house. Those live deployment/integration checks remain separate from local verification.
+For an initial book-system installation, apply SQL Part 1 then Part 2 in Supabase. The WYSIWYG follow-up changes neither SQL file; an installation already updated for five font sizes only needs the new application and a refresh. Confirm one existing display book and a safe new sale book in the live campaign, including a delegated editor, purchase into inventory, and movement to/from a house. Those live deployment/integration checks remain separate from local verification.
 
 ## Limits And Recovery
 
 New edits have explicit safety limits of 500 authored pages, 4 MB of structured data, and 40 nesting levels. An over-limit save fails with an error instead of truncating anything; reading legacy content is not subject to the save conversion. Very large books or highly unusual nested formatting need live review before claiming universal coverage.
+
+Layout comparisons ran in installed Windows Edge at desktop/mobile viewport sizes, not on physical iOS/Android devices or every browser engine. The site retains its existing system Georgia/serif family. Different installed fallback fonts or browser text engines can still change metrics; viewport stability in the tested environment is verified, but universal cross-platform pixel identity is not claimed. A licensed, bundled serif font would be needed to remove the system-font variable. No unrelated global browser-zoom or navigation settings were changed.
 
 No production content export or backup was taken, because no production content transformation was performed. Do not drop the new columns when rolling application code back: rich JSON and its plain-text projections should be retained. Avoid running older SQL writers, which contain the removed truncation behavior. Previously truncated text that is already absent from both old fields cannot be reconstructed by this update.
 
