@@ -1,11 +1,17 @@
 import { normalizeCharacter } from '@/features/characters/data';
 import { normalizeInventoryItem } from '@/features/inventory/data';
-import type { Character, InventoryItem, ItemRarity, ItemType, WalletBalance } from '@/lib/types';
+import type { Character, EquipmentEffect, InventoryItem, ItemAbility, ItemRarity, ItemType, LoadoutModifiers, WalletBalance } from '@/lib/types';
+import { normalizeAbilities } from '@/features/catalog/itemMetadata';
+import { normalizeItemRarity } from '@/lib/utils/rarity';
+import { normalizeEquipmentEffects, normalizeFlatModifiers } from '@/features/inventory/equipmentEffects';
 
 export type TradingPostListingStatus = 'pending_approval' | 'active' | 'declined' | 'withdrawn' | 'completed' | 'removed';
 export type TradingPostOfferStatus = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'unavailable';
 
 export type TradingPostItemSnapshot = {
+  abilities?: ItemAbility[];
+  effects?: EquipmentEffect[];
+  modifiers?: LoadoutModifiers;
   itemId: string | null;
   name: string;
   displayName: string;
@@ -79,7 +85,6 @@ export type TradingPostPayload = {
   offersSent: TradingPostOffer[];
 };
 
-const RARITIES: ItemRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical'];
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -98,7 +103,10 @@ function itemSnapshot(value: unknown): TradingPostItemSnapshot {
     displayName: String(source.displayName ?? ''),
     description: String(source.description ?? ''),
     type: String(source.type ?? 'misc') as ItemType,
-    rarity: RARITIES.includes(source.rarity as ItemRarity) ? source.rarity as ItemRarity : 'Common',
+    rarity: normalizeItemRarity(source.rarity),
+    effects: normalizeEquipmentEffects(source.effects),
+    abilities: normalizeAbilities(source.abilities),
+    modifiers: normalizeFlatModifiers(source.modifiers),
     quantity: Math.max(0, numberValue(source.quantity, 0))
   };
 }

@@ -12,7 +12,7 @@ import { Card } from '@/components/ui/Card';
 import { ResourceBar } from '@/components/ui/ResourceBar';
 import { SelectField, TextField } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
-import { calculateCharacterSheetStats } from '@/features/characters/stats';
+import { characterSheetStats } from '@/features/characters/stats';
 import { normalizeBattleRoomPayload, type BattleRoomPayload } from '@/features/battle/data';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import type { Character, Combatant, CombatStatus, InventoryItem, Profile } from '@/lib/types';
@@ -123,15 +123,6 @@ export function BattleRoom({ profile }: { profile: Profile }) {
   const [viewingAs, setViewingAs] = useState(isDm ? DM_VIEW : SPECTATOR_VIEW);
 
   const characterById = useMemo(() => new Map(room.characters.map((character) => [character.id, character])), [room.characters]);
-  const classByKey = useMemo(() => new Map(room.classes.map((template) => [template.key, template])), [room.classes]);
-  const loadoutItemsByCharacterId = useMemo(() => {
-    const grouped = new Map<string, InventoryItem[]>();
-    room.inventoryItems.forEach((item) => {
-      if (!item.loadoutSlot) return;
-      grouped.set(item.characterId, [...(grouped.get(item.characterId) ?? []), item]);
-    });
-    return grouped;
-  }, [room.inventoryItems]);
   const inventoryItemsByCharacterId = useMemo(() => {
     const grouped = new Map<string, InventoryItem[]>();
     room.inventoryItems.forEach((item) => {
@@ -626,8 +617,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
         <div className="grid gap-2 sm:grid-cols-2">
           {rosterTokens.map((entry) => {
             const character = entry.character;
-            const loadoutItems = character ? loadoutItemsByCharacterId.get(character.id) ?? [] : [];
-            const sheetStats = character ? calculateCharacterSheetStats(character, loadoutItems, classByKey.get(character.classKey)) : null;
+            const sheetStats = character ? characterSheetStats(character) : null;
             return (
               <article key={entry.id} className={`rounded-xl border p-3 transition ${characterLevelFrameClass(character?.level, 'battle-card')} ${selectedCombatantId === entry.id ? 'border-[var(--brass)] bg-[#d1a85b0b]' : 'border-[var(--line)] bg-black/10'}`}>
                 <button type="button" onClick={canUseDmTools ? () => setSelectedCombatantId((current) => current === entry.id ? null : entry.id) : undefined} className={`w-full text-left ${canUseDmTools ? '' : 'cursor-default'}`}>
@@ -708,7 +698,17 @@ export function BattleRoom({ profile }: { profile: Profile }) {
             canAdd={false}
             tradeCharacters={room.characters}
             showBattleStats
-            classTemplate={classByKey.get(viewedCharacter.classKey)}
+            classes={room.classes}
+            onEquipmentState={({ effectiveStats }) => {
+              const characterId = viewedCharacter.id;
+              setRoom((current) => ({
+                ...current,
+                characters: current.characters.map(entry => entry.id === characterId ? { ...entry, effectiveStats } : entry),
+                combatants: current.combatants.map(entry => entry.characterId === characterId
+                  ? { ...entry, currentHp: Math.min(entry.currentHp, effectiveStats.health), currentMana: Math.min(entry.currentMana, effectiveStats.mana) }
+                  : entry)
+              }));
+            }}
             onResourceChanged={(patch) => updateLocalCombatant(viewedCombatant.id, patch)}
             spellBookTargets={spellBookTargets}
             onSpellBookUsed={(result) => {

@@ -993,6 +993,10 @@ begin
   if public.normalize_item_type(v_item.item_type) = 'currency' then
     raise exception 'Currency cannot be stocked as a shop product.';
   end if;
+  select * into v_catalog from public.item_catalog
+  where id = v_item.item_catalog_id
+    or (v_item.item_catalog_id is null and not v_item.is_independent_item
+      and item_key = public.catalog_key_for_name(v_item.item_name));
   if exists (select 1 from public.inventory_items child where child.parent_item_id = v_item.id) then
     raise exception 'Empty that storage item before listing it in a shop.';
   end if;
@@ -1035,15 +1039,15 @@ begin
         and p.is_available
         and public.normalize_item_type(p.item_type) = public.normalize_item_type(v_item.item_type)
         and (
-          coalesce(nullif(p.catalog_item_key, ''), public.catalog_key_for_name(p.item_name)) = public.catalog_key_for_name(v_item.item_name)
-          or lower(public.normalize_item_name(p.item_name)) = lower(public.normalize_item_name(v_item.item_name))
+          coalesce(nullif(p.catalog_item_key, ''), public.catalog_key_for_name(p.item_name))
+            = coalesce(v_catalog.item_key, public.catalog_key_for_name(v_item.item_name))
         )
     ) then
       raise exception 'That item is not actively listed by this shop.';
     end if;
   end if;
 
-  v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, greatest(0.5, v_quantity));
+  v_quantity := public.assert_inventory_item_quantity(v_item, greatest(0.5, v_quantity));
   if v_item.is_storage or public.normalize_item_type(v_item.item_type) in ('pet', 'weapon', 'armor', 'shield', 'accessory', 'tool', 'book', 'spell book') then
     v_quantity := 1;
   end if;
@@ -1051,15 +1055,11 @@ begin
     raise exception 'Not enough quantity to stock.';
   end if;
 
-  select * into v_catalog
-  from public.item_catalog
-  where item_key = public.catalog_key_for_name(v_item.item_name)
-  limit 1;
-
   insert into public.market_products (
     vendor_id,
     product_key,
     item_name,
+    item_display_name,
     description,
     item_type,
     rarity,
@@ -1067,6 +1067,8 @@ begin
     currency_system_key,
     stock_quantity,
     catalog_item_key,
+    stocked_catalog_item_id,
+    stocked_independent,
     shop_section,
     quantity_step,
     product_kind,
@@ -1091,6 +1093,7 @@ begin
     p_vendor_id,
     public.safe_slug(v_vendor.vendor_key || '-' || v_item.item_name || '-' || substring(gen_random_uuid()::text from 1 for 8)),
     v_item.item_name,
+    v_item.display_name,
     left(trim(coalesce(v_item.item_description, '')), 1500),
     public.normalize_item_type(v_item.item_type),
     v_item.rarity,
@@ -1098,8 +1101,10 @@ begin
     'common',
     v_quantity,
     coalesce(v_catalog.item_key, public.catalog_key_for_name(v_item.item_name)),
+    v_item.item_catalog_id,
+    v_item.is_independent_item,
     v_section_name,
-    public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, 1),
+    public.inventory_item_quantity_step(v_item),
     case when v_item.item_type='book' then 'document' else v_product_kind end,
     v_item.is_accessory,
     v_item.is_storage,
@@ -1508,7 +1513,8 @@ begin
   order by cb.created_at desc
   limit 1;
 
-  v_current_mana := coalesce(v_combatant.current_mana, v_character.current_mana);
+  v_current_mana := least(coalesce(v_combatant.current_mana, v_character.current_mana),
+    public.character_battle_resource_max(v_character.id,'mana'));
 
   if v_current_mana < v_mana_cost then
     raise exception 'Not enough mana.';
@@ -1584,7 +1590,8 @@ begin
   order by cb.created_at desc
   limit 1;
 
-  v_current_mana := coalesce(v_combatant.current_mana, v_character.current_mana);
+  v_current_mana := least(coalesce(v_combatant.current_mana, v_character.current_mana),
+    public.character_battle_resource_max(v_character.id,'mana'));
   if v_current_mana < v_spell.mana_cost then raise exception 'Not enough mana.'; end if;
 
   v_remaining_mana := v_current_mana - v_spell.mana_cost;
@@ -1696,7 +1703,8 @@ begin
 
   if v_form = 2 and v_caster_is_burning then raise exception 'Form 2 cannot be used while the caster is burning.'; end if;
 
-  v_current_mana := coalesce(v_caster_combatant.current_mana, v_character.current_mana);
+  v_current_mana := least(coalesce(v_caster_combatant.current_mana, v_character.current_mana),
+    public.character_battle_resource_max(v_character.id,'mana'));
   if v_current_mana < v_mana_cost then raise exception 'Not enough mana.'; end if;
 
   if v_form = 1 then
@@ -1715,8 +1723,10 @@ begin
   if v_target_healing_blocked then v_heal_amount := 0; end if;
 
   v_remaining_mana := v_current_mana - v_mana_cost;
-  v_target_hp := least(v_target.max_hp, coalesce(v_target_combatant.current_hp, v_target.current_hp) + v_heal_amount);
-  v_target_mana := least(v_target.max_mana, coalesce(v_target_combatant.current_mana, v_target.current_mana) + v_restore_mana);
+  v_target_hp := least(public.character_battle_resource_max(v_target.id,'health'),
+    coalesce(v_target_combatant.current_hp, v_target.current_hp) + v_heal_amount);
+  v_target_mana := least(public.character_battle_resource_max(v_target.id,'mana'),
+    coalesce(v_target_combatant.current_mana, v_target.current_mana) + v_restore_mana);
 
   if v_caster_combatant.id is not null then
     update public.combatants
@@ -1898,25 +1908,13 @@ alter table public.loot_items drop constraint if exists loot_items_min_quantity_
 alter table public.loot_items drop constraint if exists loot_items_max_quantity_check;
 alter table public.loot_items add constraint loot_items_min_quantity_check check (min_quantity > 0);
 alter table public.loot_items add constraint loot_items_max_quantity_check check (max_quantity >= min_quantity);
-
-update public.loot_items
-set item_type = public.normalize_item_type(item_type);
-
-update public.loot_items
-set item_name = public.normalize_item_name(item_name),
-    item_type = case
-      when lower(public.normalize_item_name(item_name)) in ('empty flask', 'arcane nector') then 'potion'
-      else public.normalize_item_type(item_type)
-    end,
-    rarity = case
-      when lower(public.normalize_item_name(item_name)) = 'arcane nector' then 'Uncommon'::public.item_rarity
-      when lower(public.normalize_item_name(item_name)) = 'empty flask' then 'Common'::public.item_rarity
-      when public.potion_strength_from_name(item_name) is not null then public.potion_rarity_for(public.potion_strength_from_name(item_name), public.potion_property_from_name(item_name))
-      else rarity
-    end
-where public.normalize_item_name(item_name) <> item_name
-   or lower(public.normalize_item_name(item_name)) in ('empty flask', 'arcane nector')
-   or public.potion_strength_from_name(item_name) is not null;
+alter table public.loot_items drop constraint if exists loot_items_no_ascendant;
+alter table public.loot_items add column if not exists catalog_item_id uuid references public.item_catalog(id) on delete restrict;
+alter table public.loot_items add column if not exists ascendant_approved boolean not null default false;
+alter table public.loot_items drop constraint if exists loot_items_ascendant_requires_approval;
+alter table public.loot_items add constraint loot_items_ascendant_requires_approval
+  check (rarity::text <> 'Ascendant' or not is_active or (ascendant_approved and loot_weight > 0));
+create unique index if not exists loot_items_catalog_item_id_unique on public.loot_items(catalog_item_id) where catalog_item_id is not null;
 
 create index if not exists loot_items_workbook_filter_idx on public.loot_items(is_active, difficulty_min, difficulty_max, rarity);
 
@@ -1977,7 +1975,11 @@ as $$
     'weight', p_item.loot_weight,
     'towerBaseOnly', p_item.tower_base_only,
     'stackable', p_item.is_stackable,
-    'notes', p_item.notes
+    'notes', p_item.notes,
+    'active', p_item.is_active,
+    'catalogId', p_item.catalog_item_id,
+    'ascendantApproved', p_item.ascendant_approved,
+    'rollQuantityStep',coalesce((select quantity_step from public.item_catalog where id=p_item.catalog_item_id),1)
   )
 $$;
 
@@ -1986,7 +1988,8 @@ grant execute on function public.loot_pool_record_to_json(public.loot_pools) to 
 grant execute on function public.is_currency_loot_item(public.loot_items) to anon, authenticated;
 grant execute on function public.loot_item_record_to_json(public.loot_items) to anon, authenticated;
 
--- Seed/refresh loot rows from the checked workbook. This is intentionally authoritative: when the Loot Drops workbook changes, catalog items, conversion rules, dragon fragments, and generator odds update together.
+-- Bootstrap only. An existing generator is authoritative until a DM imports a workbook.
+-- CATALOG_LOOT_BOOTSTRAP_BEGIN
 do $$
 declare
   v_row jsonb;
@@ -2009,9 +2012,10 @@ declare
   v_can_be_enchanted boolean;
   v_notes text;
 begin
-  delete from public.loot_items where true;
-  delete from public.loot_pools where true;
-  delete from public.material_conversion_recipes where true;
+  if exists (select 1 from public.app_data_repairs where repair_key = 'loot-workbook-seed-v1') then return; end if;
+  insert into public.app_data_repairs (repair_key) values ('loot-workbook-seed-v1') on conflict do nothing;
+  if not found or exists (select 1 from public.loot_items)
+     or exists (select 1 from public.loot_workbook_settings) then return; end if;
 
   insert into public.loot_workbook_settings (id, settings, source, imported_at)
   values ('default', $settings${"biomes":["Any","Caves","Goblins","Elven","Volcano","Mountains","Snow","Voidlands"],"difficulties":[1,2,3,4,5],"poolSizes":["Night Encounter","Small Cave","Medium Cave","Large Cave","Dragon Lair","Tower Floor","Base"],"roomTypes":["Normal","Secret Room","Tower Boss Room"],"luckPotionOptions":["None","Lesser","Greater","Greatest"],"baseRollsByPoolSize":{"Night Encounter":5,"Small Cave":10,"Medium Cave":15,"Large Cave":20,"Dragon Lair":50,"Tower Floor":25,"Base":50},"poolMultipliers":{"Large Cave":1.33,"Dragon Lair":5,"Tower Floor":2,"Base":2},"roomMultipliers":{"Secret Room":2,"Tower Boss Room":2},"luckPotionMultipliers":{"None":{"legendary":1,"mythical":1},"Lesser":{"legendary":2,"mythical":2},"Greater":{"legendary":3,"mythical":3},"Greatest":{"legendary":3,"mythical":5}},"rareBoostRarities":["Rare","Epic","Legendary","Mythical"],"sourceFormulas":{}}$settings$::jsonb, jsonb_build_object('sheets', jsonb_build_array('Loot Table', 'Generator', 'Roll Helper', 'Settings'), 'importedRows', 165, 'source', 'RUN_THIS_IN_SUPABASE.sql workbook seed'), now())
@@ -2020,7 +2024,7 @@ begin
       source = excluded.source,
       imported_at = excluded.imported_at;
 
-  for v_row in select * from jsonb_array_elements($loot$[{"name":"Torch","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":100.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Rope","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":90.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Waist Pouch","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":70.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Back Bag","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Leather","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":100.0,"minQuantity":1.0,"maxQuantity":10.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Jewlery","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Loose Arrows","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":80.0,"minQuantity":3.0,"maxQuantity":25.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cloth","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fine Cloth","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Common","weight":75.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Coin","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fishing Rod","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Hunting Trap","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dried Rations","type":"food","pool":"Food Catalog","poolKey":"catalog-food","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Tattered Cloak","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Leather Belt","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Glass Flasks","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Small Net","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Looks like a good walking stick","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":75.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Iron Scale","convertScaleNumber":1,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Iron Scale","convertScaleNumber":1.0,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Iron Scale","convertScaleNumber":3.0,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Callis","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Uncommon","weight":60.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Longbow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fur Skin","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":60.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Light Duffle","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Shovel","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Spyglass","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Smoke Bomb","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel ring","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Steel Scale","convertScaleNumber":1,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Large Net","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"An actual walking stick","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":55.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":2.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":55.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":2.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Arcane Nector","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":10.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":45.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Thickskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":30.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Callor","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Horse","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":true,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"War Horse","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":true,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Quartz","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":40.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Heavy Duffle","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":2,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Mythril Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":0.5,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":2.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":2.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Greater Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":18.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Thickskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":28.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":40.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":0,"minQuantity":1,"maxQuantity":1,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":3.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":0,"minQuantity":1,"maxQuantity":1,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":3.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":2.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":2.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":0.5,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Magic Bow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fire Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Energy Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Healing Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Enhancment Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Utility Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mystery Tome","type":"book","pool":"Book Catalog","poolKey":"catalog-book","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"World Map Fragment","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"World History","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Emerald","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":2,"maxDifficulty":5,"rarity":"Epic","weight":30.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ruby","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ember Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mountain Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":11.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Random Accessory","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":30.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":0.5,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":2.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":2.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Mythril Scale","convertScaleNumber":1,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Young Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ember Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Volcano","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Mountains","Snow"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Storm Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mountian Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Mountains","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cal","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Bow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":2,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fire Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Energy Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Healing Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Enhancement Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Utility Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Sapphire","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":10.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Legendary Weapon","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Legendary","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":4.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Thinkskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":2.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Bag of Holding","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Void Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Elder Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Elven"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":19.0,"maxQuantity":100.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Void Dragon Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Voidlands"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":19.0,"maxQuantity":100.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Father's Belt","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Blanket","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cooking Pots","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ink and Paper","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lock","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Standard Hammer","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Standard Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Winter Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Heat Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Rainproof Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":5.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dog","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":5.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""}]$loot$::jsonb) loop
+  for v_row in select * from jsonb_array_elements($loot$[{"name":"Torch","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":100.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Rope","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":90.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Waist Pouch","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":70.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Back Bag","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Leather","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":100.0,"minQuantity":1.0,"maxQuantity":10.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Jewlery","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Loose Arrows","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":80.0,"minQuantity":3.0,"maxQuantity":25.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cloth","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fine Cloth","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Common","weight":75.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Coin","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":1,"maxDifficulty":2,"rarity":"Common","weight":80.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fishing Rod","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Hunting Trap","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dried Rations","type":"food","pool":"Food Catalog","poolKey":"catalog-food","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Tattered Cloak","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Leather Belt","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Glass Flasks","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Small Net","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Looks like a good walking stick","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Common","weight":60.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":75.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Iron Scale","convertScaleNumber":1,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Iron Scale","convertScaleNumber":1.0,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Iron Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":1,"maxDifficulty":4,"rarity":"Uncommon","weight":0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Iron Scale","convertScaleNumber":3.0,"material":"Iron","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Callis","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Uncommon","weight":60.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Longbow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fur Skin","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":60.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Light Duffle","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Shovel","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Spyglass","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Smoke Bomb","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel ring","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Steel Scale","convertScaleNumber":1,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Large Net","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"An actual walking stick","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":55.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":2.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":55.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":2.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Arcane Nector","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":50.0,"minQuantity":1.0,"maxQuantity":10.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":45.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Thickskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":30.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lesser Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Uncommon","weight":36.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Callor","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Horse","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":1,"maxDifficulty":3,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":true,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"War Horse","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":true,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Quartz","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any","Goblins"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":40.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Heavy Duffle","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":2,"maxDifficulty":5,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Steel Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Steel Scale","convertScaleNumber":1.0,"material":"Steel","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Mythril Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":0.5,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":35.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":2.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Rare","weight":30.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":2.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Greater Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":18.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Thickskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":22.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greater Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Rare","weight":28.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":40.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":1.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":true,"notes":""},{"name":"Mythril Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Rare","weight":0,"minQuantity":1,"maxQuantity":1,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Mythril Scale","convertScaleNumber":3.0,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Armor","type":"armor","pool":"Armor Catalog","poolKey":"catalog-armor","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":0,"minQuantity":1,"maxQuantity":1,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":3.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":true,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":2.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":2.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":0.5,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1.0,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Magic Bow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fire Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Energy Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Healing Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Enhancment Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Utility Scroll","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":25.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mystery Tome","type":"book","pool":"Book Catalog","poolKey":"catalog-book","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"World Map Fragment","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"World History","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Emerald","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":2,"maxDifficulty":5,"rarity":"Epic","weight":30.0,"minQuantity":1.0,"maxQuantity":4.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ruby","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Epic","weight":20.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ember Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":15.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mountain Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":11.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Random Accessory","type":"accessory","pool":"Accessory Catalog","poolKey":"catalog-accessory","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":30.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Sword","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Dagger","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":0.5,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Pickaxe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Shield","type":"shield","pool":"Shield Catalog","poolKey":"catalog-shield","biomes":["Any"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Battleaxe","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":2.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Mace","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":2.0,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mythril Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":2,"maxDifficulty":4,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Mythril Scale","convertScaleNumber":1,"material":"Mythril","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Vaylium Scale","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"Vaylium Scale","convertScaleNumber":1,"material":"Vaylium","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Young Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ember Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Volcano","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Mountains","Snow"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Storm Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Mountian Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Mountains","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":19.0,"maxQuantity":80.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cal","type":"currency","pool":"Currency Catalog","poolKey":"catalog-currency","biomes":["Any"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":50.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dragonscale Bow","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":5.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":true,"convertScaleItem":"Dragonscale Scale","convertScaleNumber":1,"material":"Dragonscale","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Fire Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Frost Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lightning Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Earth Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Wind Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Energy Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Healing Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Enhancement Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Utility Spell Upgrade","type":"quest","pool":"Quest Catalog","poolKey":"catalog-quest","biomes":["Elven"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":9.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Sapphire","type":"ore","pool":"Ore Catalog","poolKey":"catalog-ore","biomes":["Goblins","Caves"],"minDifficulty":4,"maxDifficulty":5,"rarity":"Legendary","weight":10.0,"minQuantity":1.0,"maxQuantity":2.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Legendary Weapon","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Legendary","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Healing Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":4.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Swiftness Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Agility Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Strength Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Sorcery Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Mana Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Antidote Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Warming Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Cooling Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Night-Eye Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Thinkskin Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Clear-Mind Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Wake-Up Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":2.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Greatest Clotting Potion","type":"potion","pool":"Potion Catalog","poolKey":"catalog-potion","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Legendary","weight":3.0,"minQuantity":1.0,"maxQuantity":3.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Bag of Holding","type":"storage","pool":"Storage Catalog","poolKey":"catalog-storage","biomes":["Any"],"minDifficulty":3,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Void Rune","type":"rune","pool":"Rune Catalog","poolKey":"catalog-rune","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Elder Dragons Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Elven"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":19.0,"maxQuantity":100.0,"towerBaseOnly":true,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Void Dragon Scales","type":"misc","pool":"Misc Catalog","poolKey":"catalog-misc","biomes":["Voidlands"],"minDifficulty":5,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":19.0,"maxQuantity":100.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":true,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Father's Belt","type":"weapon","pool":"Weapon Catalog","poolKey":"catalog-weapon","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Mythical","weight":2.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Blanket","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Cooking Pots","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Ink and Paper","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Lock","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Standard Hammer","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Standard Axe","type":"tool","pool":"Tool Catalog","poolKey":"catalog-tool","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Common","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Winter Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Heat Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":10.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Rainproof Wear","type":"fabric","pool":"Fabric Catalog","poolKey":"catalog-fabric","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Uncommon","weight":5.0,"minQuantity":1.0,"maxQuantity":1.0,"towerBaseOnly":false,"stackable":false,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""},{"name":"Dog","type":"pet","pool":"Pet Catalog","poolKey":"catalog-pet","biomes":["Any"],"minDifficulty":1,"maxDifficulty":5,"rarity":"Epic","weight":5.0,"minQuantity":1.0,"maxQuantity":5.0,"towerBaseOnly":false,"stackable":true,"convertible":false,"convertScaleItem":"","convertScaleNumber":0,"material":"","canForgeDragonscaleScale":false,"canBeEnhanced":false,"canBeEnchanted":false,"notes":""}]$loot$::jsonb) loop
     v_name := public.normalize_item_name(v_row->>'name');
     v_type := public.normalize_item_type(v_row->>'type');
     v_rarity := coalesce(nullif(v_row->>'rarity', ''), 'Common');
@@ -2062,7 +2066,8 @@ begin
         material = case when v_material <> '' then v_material else material end,
         is_stackable = v_stackable,
         quantity_step = public.item_quantity_step(v_name, v_type)
-    where item_key = public.catalog_key_for_name(v_name);
+    where item_key = public.catalog_key_for_name(v_name) and revision = 0
+      and not exists (select 1 from public.inventory_items i where i.item_catalog_id = item_catalog.id);
 
     if v_convertible and v_scale_item <> '' and v_scale_quantity > 0 then
       perform public.upsert_material_conversion_recipe(v_name, v_name, v_type, v_rarity, coalesce(nullif(v_material, ''), regexp_replace(v_scale_item, '\s+Scale$', '', 'i')), v_scale_item, v_scale_quantity, 100);
@@ -2073,6 +2078,20 @@ begin
     end if;
   end loop;
 end $$;
+-- CATALOG_LOOT_BOOTSTRAP_END
+
+-- Approved workbook correction: preserve the recipe row and every other field.
+-- CATALOG_BOW_REPAIR_BEGIN
+with applied as (
+  insert into public.app_data_repairs (repair_key)
+  values ('dragonscale-bow-one-scale-v1')
+  on conflict do nothing returning repair_key
+)
+update public.material_conversion_recipes
+set scale_quantity = 1
+where recipe_key = 'dragonscale-bow' and scale_quantity = 2
+  and lower(scale_item_name) = 'dragonscale scale' and exists (select 1 from applied);
+-- CATALOG_BOW_REPAIR_END
 
 -- ============================================================
 -- ============================================================
@@ -2664,8 +2683,7 @@ begin
   else
     select * into v_catalog
     from public.item_catalog
-    where id = v_schedule.item_catalog_id
-      and is_active;
+    where id = v_schedule.item_catalog_id;
 
     if v_catalog.id is null then raise exception 'Daily reward item was not found.'; end if;
 
@@ -2712,6 +2730,7 @@ begin
       where i.character_id = v_character.id
         and i.parent_item_id is null
         and i.loadout_slot is null
+        and i.item_catalog_id is null and not i.is_independent_item
         and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_catalog.item_name))
         and public.normalize_item_type(i.item_type) = public.normalize_item_type(v_catalog.item_type)
         and i.rarity = v_catalog.rarity
@@ -3344,7 +3363,7 @@ begin
 
     if v_offered_item.id is null then raise exception 'Offered item was not found in that inventory.'; end if;
     if v_offered_item.loadout_slot is not null and public.normalize_item_type(v_offered_item.item_type) <> 'pet' then raise exception 'Unequip that item before offering it.'; end if;
-    v_quantity := public.assert_valid_item_quantity(v_offered_item.item_name, v_offered_item.item_type, v_quantity);
+    v_quantity := public.assert_inventory_item_quantity(v_offered_item, v_quantity);
     if v_offered_item.is_storage then v_quantity := 1; end if;
     if v_offered_item.quantity < v_quantity then raise exception 'Not enough quantity to offer.'; end if;
 
@@ -3374,7 +3393,7 @@ begin
 
     if v_requested_item.id is null then raise exception 'Requested item was not found in that inventory.'; end if;
     if v_requested_item.loadout_slot is not null and public.normalize_item_type(v_requested_item.item_type) <> 'pet' then raise exception 'The requested item is currently equipped.'; end if;
-    v_quantity := public.assert_valid_item_quantity(v_requested_item.item_name, v_requested_item.item_type, v_quantity);
+    v_quantity := public.assert_inventory_item_quantity(v_requested_item, v_quantity);
     if v_requested_item.is_storage then v_quantity := 1; end if;
     if v_requested_item.quantity < v_quantity then raise exception 'Not enough quantity to request.'; end if;
 
@@ -3717,14 +3736,8 @@ as $$
 declare
   v_profile public.profiles%rowtype;
   v_trade public.trade_offers%rowtype;
-  v_source_item public.inventory_items%rowtype;
-  v_requested_item public.inventory_items%rowtype;
   v_target_character public.characters%rowtype;
   v_sender_character public.characters%rowtype;
-  v_target_item public.inventory_items%rowtype;
-  v_sender_target_item public.inventory_items%rowtype;
-  v_slot_index int;
-  v_sender_slot_index int;
   v_next_status text := lower(trim(coalesce(p_status, '')));
   v_notify_user uuid;
   v_title text;
@@ -3734,7 +3747,7 @@ begin
   if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
   if v_next_status not in ('accepted', 'declined', 'cancelled') then raise exception 'Unsupported trade status.'; end if;
 
-  select * into v_trade from public.trade_offers where id = p_trade_id;
+  select * into v_trade from public.trade_offers where id = p_trade_id for update;
   if v_trade.id is null then raise exception 'Trade was not found.'; end if;
   if v_trade.status <> 'pending' then raise exception 'That trade has already been resolved.'; end if;
 
@@ -3774,214 +3787,12 @@ begin
     end loop;
   end if;
 
+  -- Older offers store one item in dedicated columns rather than in the arrays.
   if v_next_status = 'accepted' and v_trade.offered_item_id is not null and jsonb_array_length(coalesce(v_trade.offered_items, '[]'::jsonb)) = 0 then
-    select * into v_source_item
-    from public.inventory_items
-    where id = v_trade.offered_item_id
-    for update;
-
-    if v_source_item.id is null then raise exception 'The offered item is no longer available.'; end if;
-    if v_source_item.character_id <> v_trade.sender_character_id then raise exception 'The offered item is no longer held by the offering character.'; end if;
-    if v_source_item.loadout_slot is not null and public.normalize_item_type(v_source_item.item_type) <> 'pet' then raise exception 'The offered item is currently equipped.'; end if;
-    if v_source_item.quantity < v_trade.offered_quantity then raise exception 'The offered item quantity is no longer available.'; end if;
-
-    if public.normalize_item_type(v_source_item.item_type) = 'pet' then
-      perform public.transfer_trade_inventory_item(v_source_item.id, v_trade.sender_character_id, v_trade.target_character_id, v_trade.offered_quantity);
-    else
-
-    select * into v_target_item
-    from public.inventory_items i
-    where i.character_id = v_target_character.id
-      and i.parent_item_id is null
-      and i.loadout_slot is null
-      and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_source_item.item_name))
-      and public.normalize_item_type(i.item_type) = public.normalize_item_type(v_source_item.item_type)
-      and i.rarity = v_source_item.rarity
-      and coalesce(i.enchantment, '') = coalesce(v_source_item.enchantment, '')
-      and coalesce(i.rune_name, '') = coalesce(v_source_item.rune_name, '')
-      and coalesce(i.material, '') = coalesce(v_source_item.material, '')
-      and coalesce(i.potion_strength, '') = coalesce(v_source_item.potion_strength, '')
-      and coalesce(i.potion_property, '') = coalesce(v_source_item.potion_property, '')
-      and coalesce(i.potion_quality, '') = coalesce(v_source_item.potion_quality, '')
-      and i.enhancement_count = v_source_item.enhancement_count
-      and i.is_two_handed = v_source_item.is_two_handed
-      and i.is_accessory = v_source_item.is_accessory
-      and i.modifiers = v_source_item.modifiers
-      and i.is_storage = false
-      and v_source_item.is_storage = false
-      and public.item_catalog_stackable(v_source_item.item_name, v_source_item.item_type)
-    order by i.slot_index
-    limit 1;
-
-    if v_target_item.id is not null then
-      update public.inventory_items
-      set quantity = quantity + v_trade.offered_quantity
-      where id = v_target_item.id;
-    else
-      v_slot_index := public.find_first_free_inventory_slot(v_target_character.id, null::uuid, v_target_character.inventory_slots);
-      if v_slot_index is null then raise exception 'Target inventory is full.'; end if;
-
-      insert into public.inventory_items (
-        character_id,
-        parent_item_id,
-        slot_index,
-        item_name,
-        display_name,
-        item_description,
-        item_type,
-        rarity,
-        quantity,
-        is_accessory,
-        is_storage,
-        storage_capacity,
-        modifiers,
-        enchantment,
-        rune_name,
-        material,
-        enhancement_count,
-        is_two_handed,
-        potion_strength,
-        potion_property,
-        potion_quality
-      )
-      values (
-        v_target_character.id,
-        null,
-        v_slot_index,
-        v_source_item.item_name,
-        v_source_item.display_name,
-        v_source_item.item_description,
-        v_source_item.item_type,
-        v_source_item.rarity,
-        v_trade.offered_quantity,
-        v_source_item.is_accessory,
-        false,
-        0,
-        v_source_item.modifiers,
-        v_source_item.enchantment,
-        v_source_item.rune_name,
-        v_source_item.material,
-        v_source_item.enhancement_count,
-        v_source_item.is_two_handed,
-        v_source_item.potion_strength,
-        v_source_item.potion_property,
-        v_source_item.potion_quality
-      );
-    end if;
-
-    if v_trade.offered_quantity >= v_source_item.quantity then
-      delete from public.inventory_items where id = v_source_item.id;
-    else
-      update public.inventory_items
-      set quantity = quantity - v_trade.offered_quantity
-      where id = v_source_item.id;
-    end if;
-    end if;
+    perform public.transfer_trade_inventory_item(v_trade.offered_item_id, v_trade.sender_character_id, v_trade.target_character_id, v_trade.offered_quantity);
   end if;
-
   if v_next_status = 'accepted' and v_trade.requested_item_id is not null and jsonb_array_length(coalesce(v_trade.requested_items, '[]'::jsonb)) = 0 then
-    select * into v_requested_item
-    from public.inventory_items
-    where id = v_trade.requested_item_id
-    for update;
-
-    if v_requested_item.id is null then raise exception 'The requested item is no longer available.'; end if;
-    if v_requested_item.character_id <> v_trade.target_character_id then raise exception 'The requested item is no longer held by the target character.'; end if;
-    if v_requested_item.loadout_slot is not null and public.normalize_item_type(v_requested_item.item_type) <> 'pet' then raise exception 'The requested item is currently equipped.'; end if;
-    if v_requested_item.quantity < v_trade.requested_quantity then raise exception 'The requested item quantity is no longer available.'; end if;
-
-    if public.normalize_item_type(v_requested_item.item_type) = 'pet' then
-      perform public.transfer_trade_inventory_item(v_requested_item.id, v_trade.target_character_id, v_trade.sender_character_id, v_trade.requested_quantity);
-    else
-
-    select * into v_sender_target_item
-    from public.inventory_items i
-      where i.character_id = v_sender_character.id
-        and i.parent_item_id is null
-        and i.loadout_slot is null
-        and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_requested_item.item_name))
-        and public.normalize_item_type(i.item_type) = public.normalize_item_type(v_requested_item.item_type)
-      and i.rarity = v_requested_item.rarity
-      and coalesce(i.enchantment, '') = coalesce(v_requested_item.enchantment, '')
-      and coalesce(i.rune_name, '') = coalesce(v_requested_item.rune_name, '')
-      and coalesce(i.material, '') = coalesce(v_requested_item.material, '')
-      and coalesce(i.potion_strength, '') = coalesce(v_requested_item.potion_strength, '')
-      and coalesce(i.potion_property, '') = coalesce(v_requested_item.potion_property, '')
-      and coalesce(i.potion_quality, '') = coalesce(v_requested_item.potion_quality, '')
-      and i.enhancement_count = v_requested_item.enhancement_count
-      and i.is_two_handed = v_requested_item.is_two_handed
-      and i.is_accessory = v_requested_item.is_accessory
-      and i.modifiers = v_requested_item.modifiers
-      and i.is_storage = false
-      and v_requested_item.is_storage = false
-      and public.item_catalog_stackable(v_requested_item.item_name, v_requested_item.item_type)
-    order by i.slot_index
-    limit 1;
-
-    if v_sender_target_item.id is not null then
-      update public.inventory_items
-      set quantity = quantity + v_trade.requested_quantity
-      where id = v_sender_target_item.id;
-    else
-      v_sender_slot_index := public.find_first_free_inventory_slot(v_sender_character.id, null::uuid, v_sender_character.inventory_slots);
-      if v_sender_slot_index is null then raise exception 'Offering character inventory is full.'; end if;
-
-      insert into public.inventory_items (
-        character_id,
-        parent_item_id,
-        slot_index,
-        item_name,
-        display_name,
-        item_description,
-        item_type,
-        rarity,
-        quantity,
-        is_accessory,
-        is_storage,
-        storage_capacity,
-        modifiers,
-        enchantment,
-        rune_name,
-        material,
-        enhancement_count,
-        is_two_handed,
-        potion_strength,
-        potion_property,
-        potion_quality
-      )
-      values (
-        v_sender_character.id,
-        null,
-        v_sender_slot_index,
-        v_requested_item.item_name,
-        v_requested_item.display_name,
-        v_requested_item.item_description,
-        v_requested_item.item_type,
-        v_requested_item.rarity,
-        v_trade.requested_quantity,
-        v_requested_item.is_accessory,
-        false,
-        0,
-        v_requested_item.modifiers,
-        v_requested_item.enchantment,
-        v_requested_item.rune_name,
-        v_requested_item.material,
-        v_requested_item.enhancement_count,
-        v_requested_item.is_two_handed,
-        v_requested_item.potion_strength,
-        v_requested_item.potion_property,
-        v_requested_item.potion_quality
-      );
-    end if;
-
-    if v_trade.requested_quantity >= v_requested_item.quantity then
-      delete from public.inventory_items where id = v_requested_item.id;
-    else
-      update public.inventory_items
-      set quantity = quantity - v_trade.requested_quantity
-      where id = v_requested_item.id;
-    end if;
-    end if;
+    perform public.transfer_trade_inventory_item(v_trade.requested_item_id, v_trade.target_character_id, v_trade.sender_character_id, v_trade.requested_quantity);
   end if;
 
   if v_next_status = 'accepted' then
@@ -4045,7 +3856,7 @@ grant execute on function public.mark_notification_read(text, uuid) to anon, aut
 grant execute on function public.create_campaign_announcement(text, text, text, text, boolean) to anon, authenticated;
 grant execute on function public.get_trade_offers(text) to anon, authenticated;
 grant execute on function public.assert_trade_currency_available(uuid, jsonb) to anon, authenticated;
-grant execute on function public.transfer_trade_currency(uuid, uuid, jsonb) to anon, authenticated;
+revoke execute on function public.transfer_trade_currency(uuid, uuid, jsonb) from public, anon, authenticated;
 grant execute on function public.move_inventory_storage_tree_to_character(uuid, uuid) to anon, authenticated;
 grant execute on function public.transfer_trade_inventory_item(uuid, uuid, uuid, numeric) to anon, authenticated;
 grant execute on function public.create_trade_offer(text, uuid, uuid, text, text, text, uuid, numeric, uuid, numeric, jsonb, jsonb, jsonb, jsonb) to anon, authenticated;
@@ -4068,8 +3879,8 @@ declare
   v_profile public.profiles%rowtype;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
-  if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
-  if v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can update campaign assets.'; end if;
+  if v_profile.id is null then raise exception 'Invalid or expired session.' using errcode='28000'; end if;
+  if v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can update campaign assets.' using errcode='42501'; end if;
   return v_profile;
 end;
 $$;
@@ -4223,119 +4034,216 @@ begin
 end;
 $$;
 
-create or replace function public.update_item_catalog_asset(
-  p_session_token text,
-  p_item_id uuid,
-  p_patch jsonb
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, extensions
-as $$
+-- CATALOG_SAVE_BEGIN
+drop function if exists public.update_item_catalog_asset(text,uuid,jsonb);
+
+-- Descriptive authoring data travels in the existing item modifier document so
+-- every split, stock listing and transfer keeps it with its original item.
+create or replace function public.validate_item_authoring_metadata(
+  p_document jsonb, p_type text, p_rarity text, p_enhanceable boolean, p_enchantable boolean
+) returns void language plpgsql stable set search_path = public, pg_temp as $$
 declare
-  v_profile public.profiles%rowtype;
-  v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
+  v_ability jsonb;
+  v_details jsonb := p_document->'itemDetails';
+  v_defaults jsonb := p_document->'grantDefaults';
 begin
-  v_profile := public.require_dm_profile(p_session_token);
-
-  update public.item_catalog
-  set
-    item_name = case when v_patch ? 'name' then coalesce(nullif(trim(v_patch->>'name'), ''), item_name) else item_name end,
-    item_key = case when v_patch ? 'name' then public.catalog_key_for_name(coalesce(nullif(trim(v_patch->>'name'), ''), item_name)) else item_key end,
-    item_type = case when v_patch ? 'type' then public.normalize_item_type(v_patch->>'type') else item_type end,
-    rarity = case when v_patch ? 'rarity' then (v_patch->>'rarity')::public.item_rarity else rarity end,
-    category = case when v_patch ? 'category' then coalesce(nullif(trim(v_patch->>'category'), ''), 'General') else category end,
-    properties = case when v_patch ? 'properties' and jsonb_typeof(v_patch->'properties') = 'array' then (
-      select coalesce(array_agg(nullif(trim(value), '')), array[]::text[])
-      from jsonb_array_elements_text(v_patch->'properties') as value
-      where nullif(trim(value), '') is not null
-    ) else properties end,
-    quantity_step = case when v_patch ? 'quantityStep' and (v_patch->>'quantityStep')::numeric = 0.5 then 0.5 when v_patch ? 'quantityStep' then 1 else quantity_step end,
-    is_stackable = case when v_patch ? 'stackable' then (v_patch->>'stackable')::boolean else is_stackable end,
-    default_modifiers = case when v_patch ? 'defaultModifiers' and jsonb_typeof(v_patch->'defaultModifiers') = 'object' then v_patch->'defaultModifiers' else default_modifiers end,
-    material = case when v_patch ? 'material' then trim(coalesce(v_patch->>'material', '')) else material end,
-    is_two_handed = case when v_patch ? 'isTwoHanded' then (v_patch->>'isTwoHanded')::boolean else is_two_handed end,
-    storage_capacity = case when v_patch ? 'storageCapacity' then greatest(0, (v_patch->>'storageCapacity')::int) else storage_capacity end,
-    notes = case when v_patch ? 'notes' then coalesce(v_patch->>'notes', '') else notes end,
-    is_active = case when v_patch ? 'active' then (v_patch->>'active')::boolean else is_active end
-  where id = p_item_id;
-
-  if not found then raise exception 'Catalog item was not found.'; end if;
-
-  return public.get_update_assets(p_session_token);
-end;
+  if p_document ? 'legendaryWeapon' and (
+    jsonb_typeof(p_document->'legendaryWeapon') <> 'boolean'
+    or ((p_document->>'legendaryWeapon')::boolean and (p_type <> 'weapon' or p_rarity not in ('Legendary','Ascendant')))
+  ) then raise exception 'Legendary Weapon controls require a Legendary or Ascendant weapon.'; end if;
+  if p_document ? 'abilities' then
+    if jsonb_typeof(p_document->'abilities') <> 'array' then raise exception 'Abilities must be a list.'; end if;
+    if jsonb_array_length(p_document->'abilities') > 32 then raise exception 'Use up to 32 abilities per item.'; end if;
+    for v_ability in select value from jsonb_array_elements(p_document->'abilities') loop
+      if jsonb_typeof(v_ability) <> 'object' then raise exception 'Invalid ability.'; end if;
+      if exists (select 1 from jsonb_object_keys(v_ability) as key where key not in ('kind','name','description','cost','charges','cooldown','conditions'))
+        or coalesce(v_ability->>'kind','') not in ('active','passive')
+        or jsonb_typeof(v_ability->'name') is distinct from 'string'
+        or length(trim(v_ability->>'name')) not between 1 and 80
+        or jsonb_typeof(v_ability->'description') is distinct from 'string'
+        or length(trim(v_ability->>'description')) not between 1 and 1500
+        or exists(select 1 from jsonb_each(v_ability) field where field.key in ('cost','cooldown','conditions')
+          and (jsonb_typeof(field.value)<>'string' or length(field.value #>> '{}') > 160))
+        or (v_ability->>'kind'='passive' and v_ability ?| array['cost','charges','cooldown'])
+        or (v_ability ? 'charges' and (jsonb_typeof(v_ability->'charges') <> 'number'
+          or v_ability->>'charges' !~ '^[0-9]{1,4}$' or (v_ability->>'charges')::int not between 1 and 9999))
+      then raise exception 'Give each ability a name and description, and use valid costs, charges and conditions.'; end if;
+    end loop;
+  end if;
+  if v_details is not null then
+    if jsonb_typeof(v_details) <> 'object' then raise exception 'Invalid item properties.'; end if;
+    if exists (select 1 from jsonb_object_keys(v_details) key where key not in ('category','properties','visualIcon','quantityStep','stackable'))
+      or length(v_details->>'category') > 80
+      or (v_details ? 'stackable' and jsonb_typeof(v_details->'stackable') <> 'boolean')
+      or (v_details ? 'visualIcon' and v_details->>'visualIcon' <> public.normalize_item_type(v_details->>'visualIcon'))
+      or (v_details ? 'quantityStep' and (v_details->>'quantityStep' not in ('1','0.5')
+         or (v_details->>'quantityStep'='0.5' and p_type not in ('material','ore'))))
+    then raise exception 'Invalid item properties or quantity increment.'; end if;
+    if v_details ? 'properties' then
+      if jsonb_typeof(v_details->'properties') <> 'array' then raise exception 'Properties must be a list.'; end if;
+      if jsonb_array_length(v_details->'properties') > 24 or exists (
+        select 1 from jsonb_array_elements(v_details->'properties') line
+        where jsonb_typeof(line)<>'string' or length(line #>> '{}')>160) then raise exception 'Use up to 24 short item properties.'; end if;
+    end if;
+  end if;
+  if v_defaults is not null then
+    if jsonb_typeof(v_defaults)<>'object' then raise exception 'Invalid grant defaults.'; end if;
+    if exists (select 1 from jsonb_object_keys(v_defaults) key where key not in ('spellId','enhancements','potionStrength','potionProperty','potionQuality'))
+      or (v_defaults ? 'spellId' and (p_enchantable is not true
+        or not exists(select 1 from public.spell_catalog s where s.id=(v_defaults->>'spellId')::uuid and s.is_available)))
+      or (v_defaults ?| array['potionStrength','potionProperty','potionQuality'] and (p_type <> 'potion'
+        or coalesce(v_defaults->>'potionStrength','') not in ('Lesser','Greater','Greatest')
+        or not exists(select 1 from public.alchemy_potion_definitions d where d.property_key=v_defaults->>'potionProperty')
+        or coalesce(v_defaults->>'potionQuality','') not in ('','Shoddy','Basic','Fine','Strong','Enriched')))
+    then raise exception 'Choose a supported potion effect or an available enchantment for this item.'; end if;
+    if v_defaults ? 'enhancements' then
+      if jsonb_typeof(v_defaults->'enhancements') <> 'array' then raise exception 'Enhancements must be a list.'; end if;
+      if jsonb_array_length(v_defaults->'enhancements')>3
+        or (jsonb_array_length(v_defaults->'enhancements')>0 and (p_enhanceable is not true or v_defaults ? 'spellId'))
+        or exists (select 1 from jsonb_array_elements_text(v_defaults->'enhancements') stat
+          where stat is null or stat not in ('strength','accuracy','intelligence','vitality','recovery','mana_regen','charisma',
+            'wisdom_cunning','perception','alchemy','stealth','agility'))
+      then raise exception 'Choose up to three enhancements, or an enchantment, for compatible equipment.'; end if;
+    end if;
+  end if;
+end
 $$;
+revoke execute on function public.validate_item_authoring_metadata(jsonb,text,text,boolean,boolean) from public,anon,authenticated;
 
-create or replace function public.update_loot_item_asset(
-  p_session_token text,
-  p_loot_item_id uuid,
-  p_patch jsonb
+create or replace function public.save_item_catalog_definition(
+  p_session_token text, p_item_id uuid, p_source_id uuid, p_patch jsonb
 )
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, extensions
-as $$
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_profile public.profiles%rowtype;
-  v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
-  v_min numeric;
-  v_max numeric;
+  v_item public.item_catalog%rowtype;
+  v_before public.item_catalog%rowtype;
+  v_data jsonb;
 begin
-  v_profile := public.require_dm_profile(p_session_token);
+  perform public.require_dm_profile(p_session_token);
+  if jsonb_typeof(p_patch) is distinct from 'object' or (p_item_id is not null and p_source_id is not null)
+    or exists (select 1 from jsonb_object_keys(p_patch) as key where key not in (
+      'name','type','rarity','category','properties','quantityStep','stackable','defaultModifiers',
+      'material','isTwoHanded','storageCapacity','notes','visualIcon','active','order',
+      'canBeEnhanced','canBeEnchanted','expectedRevision')) then
+    raise exception 'Invalid catalog fields.';
+  end if;
 
-  select
-    case when v_patch ? 'minQuantity' then greatest(0.5, (v_patch->>'minQuantity')::numeric) else min_quantity end,
-    case when v_patch ? 'maxQuantity' then greatest(0.5, (v_patch->>'maxQuantity')::numeric) else max_quantity end
-  into v_min, v_max
-  from public.loot_items
-  where id = p_loot_item_id;
+  if p_item_id is not null then
+    select * into v_before from public.item_catalog where id=p_item_id for update;
+  elsif p_source_id is not null then
+    select * into v_before from public.item_catalog where id=p_source_id for share;
+  end if;
+  if coalesce(p_item_id,p_source_id) is not null then
+    if v_before.id is null then raise exception 'Catalog definition was not found.'; end if;
+    if (p_patch->>'expectedRevision')::integer is distinct from v_before.revision then
+      raise exception 'This definition changed. Reload it before saving.' using errcode='40001';
+    end if;
+  end if;
 
-  if v_min is null then raise exception 'Loot item was not found.'; end if;
-  if v_max < v_min then v_max := v_min; end if;
+  if p_patch ? 'properties' then
+    if jsonb_typeof(p_patch->'properties') <> 'array' then raise exception 'Properties must be a list.'; end if;
+    if jsonb_array_length(p_patch->'properties') > 24 or exists (
+      select 1 from jsonb_array_elements(p_patch->'properties') value
+      where jsonb_typeof(value) <> 'string' or length(value #>> '{}') > 160
+    ) then raise exception 'Use up to 24 short item properties.'; end if;
+  end if;
+  if p_patch ? 'defaultModifiers' then
+    if jsonb_typeof(p_patch->'defaultModifiers') <> 'object' then raise exception 'Modifiers must be an object.'; end if;
+    if exists (
+      select 1 from jsonb_each(p_patch->'defaultModifiers') m
+      where m.key not in ('effects','abilities','legendaryWeapon','grantDefaults') and (m.key not in ('strength','accuracy','intelligence','vitality','recovery','mana_regen','charisma',
+        'wisdom_cunning','perception','alchemy','stealth','agility','defense','defence','armor','shield',
+        'magic_resist','magicResist','magicResistance','health','hp','maxHp','max_hp','mana','maxMana','max_mana')
+        or case when jsonb_typeof(m.value) = 'number' then
+          abs((m.value #>> '{}')::numeric) > 10000 or mod((m.value #>> '{}')::numeric,1) <> 0
+        else true end)
+    ) then raise exception 'Use supported whole-number stat modifiers.'; end if;
+  end if;
+  if p_patch ? 'quantityStep' and coalesce(p_patch->>'quantityStep','') not in ('0.5','1') then
+    raise exception 'Use whole units or half units.';
+  end if;
 
-  update public.loot_items
-  set
-    item_name = case when v_patch ? 'name' then coalesce(nullif(trim(v_patch->>'name'), ''), item_name) else item_name end,
-    item_type = case when v_patch ? 'type' then public.normalize_item_type(v_patch->>'type') else item_type end,
-    rarity = case when v_patch ? 'rarity' then (v_patch->>'rarity')::public.item_rarity else rarity end,
-    generator_biomes = case
-      when v_patch ? 'biomes' and jsonb_typeof(v_patch->'biomes') = 'array' then (
-        select coalesce(array_agg(nullif(trim(value), '')), array['Any']::text[])
-        from jsonb_array_elements_text(v_patch->'biomes') as value
-      )
-      when v_patch ? 'biomesText' then (
-        select coalesce(array_agg(nullif(trim(value), '')), array['Any']::text[])
-        from regexp_split_to_table(coalesce(v_patch->>'biomesText', 'Any'), ',') as value
-      )
-      else generator_biomes
-    end,
-    difficulty_min = case when v_patch ? 'minDifficulty' then greatest(1, (v_patch->>'minDifficulty')::int) else difficulty_min end,
-    difficulty_max = case
-      when v_patch ? 'maxDifficulty' then greatest(greatest(1, (v_patch->>'maxDifficulty')::int), case when v_patch ? 'minDifficulty' then greatest(1, (v_patch->>'minDifficulty')::int) else difficulty_min end)
-      when v_patch ? 'minDifficulty' then greatest(difficulty_max, greatest(1, (v_patch->>'minDifficulty')::int))
-      else difficulty_max
-    end,
-    loot_weight = case when v_patch ? 'weight' then greatest(0, (v_patch->>'weight')::numeric) else loot_weight end,
-    tower_base_only = case when v_patch ? 'towerBaseOnly' then (v_patch->>'towerBaseOnly')::boolean else tower_base_only end,
-    is_stackable = case when v_patch ? 'stackable' then (v_patch->>'stackable')::boolean else is_stackable end,
-    min_quantity = v_min,
-    max_quantity = v_max,
-    notes = case when v_patch ? 'notes' then coalesce(v_patch->>'notes', '') else notes end,
-    is_active = case when v_patch ? 'active' then (v_patch->>'active')::boolean else is_active end
-  where id = p_loot_item_id;
+  v_data := (case when v_before.id is not null then public.catalog_record_to_json(v_before)
+    else '{"type":"misc","rarity":"Common","category":"General","properties":[],"quantityStep":1,"stackable":true,"defaultModifiers":{},"material":"","isTwoHanded":false,"storageCapacity":0,"notes":"","visualIcon":"","active":true,"order":0,"canBeEnhanced":false,"canBeEnchanted":false}'::jsonb end)
+    || (case when p_source_id is not null then '{"active":true}'::jsonb else '{}'::jsonb end)
+    || jsonb_strip_nulls(p_patch);
+  v_item.item_name := trim(coalesce(v_data->>'name',''));
+  v_item.item_type := v_data->>'type';
+  v_item.rarity := (v_data->>'rarity')::public.item_rarity;
+  v_item.category := coalesce(nullif(trim(v_data->>'category'),''),'General');
+  v_item.properties := array(select value from jsonb_array_elements_text(v_data->'properties') value);
+  v_item.quantity_step := (v_data->>'quantityStep')::numeric;
+  v_item.is_stackable := (v_data->>'stackable')::boolean;
+  v_item.default_modifiers := v_data->'defaultModifiers';
+  v_item.material := trim(v_data->>'material');
+  v_item.is_two_handed := (v_data->>'isTwoHanded')::boolean;
+  v_item.storage_capacity := (v_data->>'storageCapacity')::integer;
+  v_item.notes := v_data->>'notes';
+  v_item.visual_icon := v_data->>'visualIcon';
+  v_item.can_be_enhanced := (v_data->>'canBeEnhanced')::boolean;
+  v_item.can_be_enchanted := (v_data->>'canBeEnchanted')::boolean;
+  v_item.is_active := (v_data->>'active')::boolean;
+  v_item.display_order := (v_data->>'order')::integer;
+  if length(v_item.item_name) not between 1 and 120
+    or v_item.item_type <> public.normalize_item_type(v_item.item_type)
+    or (v_item.item_type='currency' and (p_item_id is null or v_before.item_type <> 'currency'))
+    or length(v_item.notes)>1500 or length(v_item.category)>80 or length(v_item.material)>80
+    or (v_item.visual_icon<>'' and v_item.visual_icon<>public.normalize_item_type(v_item.visual_icon))
+    or (v_item.quantity_step=0.5 and v_item.item_type not in ('material','ore')
+        and v_item.quantity_step is distinct from v_before.quantity_step)
+    or (v_item.item_type='storage' and v_item.storage_capacity not between 1 and 500
+        and (p_item_id is null or v_item.storage_capacity is distinct from v_before.storage_capacity))
+    or (v_item.can_be_enhanced and v_item.item_type not in ('weapon','armor','shield','tool'))
+    or (v_item.can_be_enchanted and v_item.item_type not in ('weapon','shield','tool')) then
+    raise exception 'Review the name, item type, text lengths, capacity, and forge options.';
+  end if;
+  if p_item_id is not null and row(v_before.item_type,v_before.quantity_step,v_before.is_stackable,
+    v_before.is_two_handed,v_before.storage_capacity,v_before.material) is distinct from
+    row(v_item.item_type,v_item.quantity_step,v_item.is_stackable,v_item.is_two_handed,v_item.storage_capacity,v_item.material)
+    and (
+      exists (select 1 from public.inventory_items i where i.item_catalog_id=p_item_id)
+      or exists (select 1 from public.market_products p where p.stocked_catalog_item_id=p_item_id)
+    ) then
+    raise exception 'This definition has owned copies. Duplicate it to change its type, material, stacking, handedness, or capacity.';
+  end if;
+  if p_item_id is null or (v_item.default_modifiers->'effects',v_item.item_type)
+      is distinct from (v_before.default_modifiers->'effects',v_before.item_type) then
+    perform public.validate_equipment_effects(v_item.default_modifiers, v_item.item_type in ('weapon','armor','shield','accessory'));
+  end if;
+  if p_item_id is null or p_patch ?| array['defaultModifiers','type','rarity','canBeEnhanced','canBeEnchanted'] then
+    perform public.validate_item_authoring_metadata(v_item.default_modifiers,v_item.item_type,v_item.rarity::text,
+      v_item.can_be_enhanced,v_item.can_be_enchanted);
+  end if;
 
-  return public.get_update_assets(p_session_token);
-end;
-$$;
+  v_item.id := coalesce(p_item_id,gen_random_uuid());
+  -- An opaque key cannot collide with a legacy name-derived key.
+  v_item.item_key := case when p_item_id is null then 'dm:' || v_item.id::text else v_before.item_key end;
+  insert into public.item_catalog as c (id,item_key,item_name,item_type,rarity,category,properties,quantity_step,
+    is_stackable,default_modifiers,material,is_two_handed,storage_capacity,notes,can_be_enhanced,can_be_enchanted,
+    is_active,display_order,visual_icon,revision)
+  values (v_item.id,v_item.item_key,v_item.item_name,v_item.item_type,v_item.rarity,v_item.category,v_item.properties,
+    v_item.quantity_step,v_item.is_stackable,v_item.default_modifiers,v_item.material,v_item.is_two_handed,
+    v_item.storage_capacity,v_item.notes,v_item.can_be_enhanced,v_item.can_be_enchanted,v_item.is_active,
+    v_item.display_order,v_item.visual_icon,1)
+  on conflict (id) do update set item_name=excluded.item_name,item_type=excluded.item_type,rarity=excluded.rarity,
+    category=excluded.category,properties=excluded.properties,quantity_step=excluded.quantity_step,
+    is_stackable=excluded.is_stackable,default_modifiers=excluded.default_modifiers,material=excluded.material,
+    is_two_handed=excluded.is_two_handed,storage_capacity=excluded.storage_capacity,notes=excluded.notes,
+    can_be_enhanced=excluded.can_be_enhanced,can_be_enchanted=excluded.can_be_enchanted,is_active=excluded.is_active,
+    display_order=excluded.display_order,visual_icon=excluded.visual_icon,revision=c.revision+1
+  returning * into v_item;
+  return public.catalog_record_to_json(v_item);
+end $$;
+revoke all on function public.save_item_catalog_definition(text,uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.save_item_catalog_definition(text,uuid,uuid,jsonb) to anon,authenticated;
+-- CATALOG_SAVE_END
 
-grant execute on function public.require_dm_profile(text) to anon, authenticated;
+drop function if exists public.update_loot_item_asset(text,uuid,jsonb);
+
+revoke execute on function public.require_dm_profile(text) from public, anon, authenticated;
 grant execute on function public.get_update_assets(text) to anon, authenticated;
 grant execute on function public.update_class_template_asset(text, uuid, jsonb) to anon, authenticated;
-grant execute on function public.update_item_catalog_asset(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.update_spell_asset(text, uuid, jsonb) to anon, authenticated;
-grant execute on function public.update_loot_item_asset(text, uuid, jsonb) to anon, authenticated;
 
 
 -- Workbook-backed loot generator.
@@ -4492,296 +4400,9 @@ begin
 end;
 $$;
 
-create or replace function public.import_loot_items(
-  p_session_token text,
-  p_rows jsonb
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = public, extensions
-as $$
-declare
-  v_profile public.profiles%rowtype;
-  v_payload jsonb := coalesce(p_rows, '[]'::jsonb);
-  v_rows jsonb;
-  v_settings jsonb;
-  v_source jsonb;
-  v_replace boolean := true;
-  v_row jsonb;
-  v_pool_key text;
-  v_pool_name text;
-  v_pool public.loot_pools%rowtype;
-  v_name text;
-  v_type_text text;
-  v_rarity_text text;
-  v_biomes text[];
-  v_min_quantity numeric;
-  v_max_quantity numeric;
-  v_stackable boolean;
-  v_convertible boolean;
-  v_convert_scale_item_name text;
-  v_convert_scale_quantity numeric;
-  v_conversion_material text;
-  v_dragon_scale_fragment boolean;
-  v_can_be_enhanced boolean;
-  v_can_be_enchanted boolean;
-  v_notes text;
-begin
-  select * into v_profile from public.profile_from_campaign_session(p_session_token);
-  if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
-  if v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can import the item catalog.'; end if;
-
-  if jsonb_typeof(v_payload) = 'object' then
-    v_rows := coalesce(v_payload->'rows', '[]'::jsonb);
-    v_settings := v_payload->'settings';
-    v_source := coalesce(v_payload->'source', '{}'::jsonb);
-    v_replace := coalesce((v_payload->>'replace')::boolean, true);
-  else
-    v_rows := v_payload;
-    v_settings := null;
-    v_source := '{}'::jsonb;
-  end if;
-
-  if v_settings is not null then
-    insert into public.loot_workbook_settings (id, settings, source, imported_at)
-    values ('default', v_settings, v_source, now())
-    on conflict (id) do update
-    set settings = excluded.settings,
-        source = excluded.source,
-        imported_at = excluded.imported_at;
-  end if;
-
-  if v_replace then
-    delete from public.loot_items where true;
-    delete from public.loot_pools where true;
-  end if;
-
-  for v_row in select * from jsonb_array_elements(coalesce(v_rows, '[]'::jsonb)) loop
-    v_name := nullif(trim(coalesce(v_row->>'name', v_row->>'item', v_row->>'item_name', '')), '');
-    if v_name is null then
-      continue;
-    end if;
-    if lower(v_name) = 'mountian rune' then
-      v_name := 'Mountain Rune';
-    end if;
-
-    v_type_text := public.normalize_item_type(coalesce(nullif(v_row->>'type', ''), nullif(v_row->>'item_type', ''), 'misc'));
-    if lower(v_name) like '% rune' then
-      v_type_text := 'rune';
-    end if;
-
-    v_pool_key := lower(regexp_replace(coalesce(v_row->>'poolKey', v_row->>'pool_key', v_row->>'pool', 'catalog-' || v_type_text), '[^a-z0-9]+', '-', 'g'));
-    v_pool_name := coalesce(nullif(trim(v_row->>'pool'), ''), initcap(replace(v_pool_key, '-', ' ')));
-
-    v_rarity_text := coalesce(nullif(v_row->>'rarity', ''), 'Common');
-    if v_rarity_text not in ('Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical') then
-      v_rarity_text := 'Common';
-    end if;
-
-    if jsonb_typeof(v_row->'biomes') = 'array' then
-      select coalesce(array_agg(nullif(trim(value), '')), array['Any']::text[]) into v_biomes
-      from jsonb_array_elements_text(v_row->'biomes') as value;
-    else
-      select coalesce(array_agg(nullif(trim(value), '')), array['Any']::text[]) into v_biomes
-      from regexp_split_to_table(coalesce(v_row->>'biomes', 'Any'), ',') as value;
-    end if;
-    v_biomes := array(select entry from unnest(v_biomes) as entry where entry is not null);
-    if coalesce(array_length(v_biomes, 1), 0) = 0 then v_biomes := array['Any']::text[]; end if;
-
-    v_min_quantity := greatest(case when v_type_text in ('material', 'ore') then 0.5 else 1 end, coalesce(nullif(v_row->>'minQuantity', '')::numeric, nullif(v_row->>'min_quantity', '')::numeric, nullif(v_row->>'min', '')::numeric, 1));
-    v_max_quantity := greatest(v_min_quantity, case when v_type_text in ('material', 'ore') then 0.5 else 1 end, coalesce(nullif(v_row->>'maxQuantity', '')::numeric, nullif(v_row->>'max_quantity', '')::numeric, nullif(v_row->>'max', '')::numeric, v_min_quantity));
-    v_stackable := case lower(trim(coalesce(v_row->>'stackable', v_row->>'isStackable', v_row->>'is_stackable', '')))
-      when 'false' then false
-      when 'no' then false
-      when '0' then false
-      when 'true' then true
-      when 'yes' then true
-      when '1' then true
-      else true
-    end;
-    v_convertible := case lower(trim(coalesce(v_row->>'convertible', v_row->>'isConvertible', v_row->>'is_convertible', '')))
-      when 'true' then true
-      when 'yes' then true
-      when '1' then true
-      else false
-    end;
-    v_convert_scale_item_name := public.normalize_item_name(coalesce(nullif(v_row->>'convertScaleItem', ''), nullif(v_row->>'convert_scale_item', ''), nullif(v_row->>'convertMaterial', ''), nullif(v_row->>'convert_material', ''), ''));
-    v_convert_scale_quantity := coalesce(nullif(v_row->>'convertScaleNumber', '')::numeric, nullif(v_row->>'convert_scale_number', '')::numeric, nullif(v_row->>'convertScaleQuantity', '')::numeric, nullif(v_row->>'convert_scale_quantity', '')::numeric, 0);
-    if v_convertible and (v_convert_scale_item_name = '' or v_convert_scale_quantity <= 0) then
-      v_conversion_material := case
-        when lower(v_name) like 'dragonscale %' then 'Dragonscale'
-        when lower(v_name) like 'vaylium %' then 'Vaylium'
-        when lower(v_name) like 'mythril %' then 'Mythril'
-        when lower(v_name) like 'steel %' then 'Steel'
-        when lower(v_name) like 'iron %' then 'Iron'
-        else ''
-      end;
-      if v_convert_scale_item_name = '' and v_conversion_material <> '' then
-        v_convert_scale_item_name := v_conversion_material || ' Scale';
-      end if;
-      if v_convert_scale_quantity <= 0 then
-        v_convert_scale_quantity := case
-          when lower(v_name) like '%dagger%' then 0.5
-          when lower(v_name) like '%battleaxe%' or lower(v_name) like '%mace%' then 2
-          when lower(v_name) like '%armor%' then 3
-          else 1
-        end;
-      end if;
-    end if;
-    v_dragon_scale_fragment := case lower(trim(coalesce(v_row->>'canForgeDragonscaleScale', v_row->>'can_forge_dragonscale_scale', v_row->>'dragonScaleFragment', v_row->>'dragon_scale_fragment', '')))
-      when 'true' then true
-      when 'yes' then true
-      when '1' then true
-      else false
-    end;
-    v_can_be_enhanced := case lower(trim(coalesce(v_row->>'canBeEnhanced', v_row->>'can_be_enhanced', v_row->>'enhanceable', '')))
-      when 'true' then true
-      when 'yes' then true
-      when '1' then true
-      else false
-    end;
-    v_can_be_enchanted := case lower(trim(coalesce(v_row->>'canBeEnchanted', v_row->>'can_be_enchanted', v_row->>'enchantable', '')))
-      when 'true' then true
-      when 'yes' then true
-      when '1' then true
-      else false
-    end;
-    v_notes := coalesce(v_row->>'notes', '');
-
-    insert into public.loot_pools (pool_key, name, description, display_order)
-    values (v_pool_key, v_pool_name, 'Imported item catalog group.', 100)
-    on conflict (pool_key) do update
-    set name = excluded.name,
-        description = excluded.description
-    returning * into v_pool;
-
-    insert into public.loot_items (
-      pool_id,
-      item_name,
-      item_type,
-      rarity,
-      generator_biomes,
-      difficulty_min,
-      difficulty_max,
-      loot_weight,
-      tower_base_only,
-      is_stackable,
-      min_quantity,
-      max_quantity,
-      notes,
-      is_active
-    )
-    values (
-      v_pool.id,
-      v_name,
-      v_type_text,
-      v_rarity_text::public.item_rarity,
-      v_biomes,
-      greatest(1, coalesce(nullif(v_row->>'minDifficulty', '')::int, nullif(v_row->>'min_difficulty', '')::int, 1)),
-      greatest(greatest(1, coalesce(nullif(v_row->>'minDifficulty', '')::int, nullif(v_row->>'min_difficulty', '')::int, 1)), coalesce(nullif(v_row->>'maxDifficulty', '')::int, nullif(v_row->>'max_difficulty', '')::int, 5)),
-      greatest(0, coalesce(nullif(v_row->>'weight', '')::numeric, nullif(v_row->>'lootWeight', '')::numeric, nullif(v_row->>'loot_weight', '')::numeric, 1)),
-      coalesce((v_row->>'towerBaseOnly')::boolean, false),
-      v_stackable,
-      v_min_quantity,
-      v_max_quantity,
-      v_notes,
-      true
-    );
-
-    perform public.upsert_item_catalog_entry(
-      v_name,
-      v_type_text,
-      v_rarity_text,
-      v_pool_name,
-      array[]::text[],
-      public.item_quantity_step(v_name, v_type_text),
-      v_stackable,
-      '{}'::jsonb,
-      case
-        when v_convert_scale_item_name <> '' then regexp_replace(v_convert_scale_item_name, '\s+Scale$', '', 'i')
-        when lower(v_name) like 'dragonscale %' then 'Dragonscale'
-        when lower(v_name) like 'vaylium %' then 'Vaylium'
-        when lower(v_name) like 'mythril %' then 'Mythril'
-        when lower(v_name) like 'steel %' then 'Steel'
-        when lower(v_name) like 'iron %' then 'Iron'
-        else ''
-      end,
-      false,
-      case when v_type_text = 'storage' then public.catalog_storage_capacity(v_name) else 0 end,
-      v_notes,
-      true,
-      100,
-      v_can_be_enhanced,
-      v_can_be_enchanted
-    );
-
-    update public.item_catalog
-    set can_be_enhanced = v_can_be_enhanced,
-        can_be_enchanted = v_can_be_enchanted,
-        material = case
-          when v_convert_scale_item_name <> '' then regexp_replace(v_convert_scale_item_name, '\s+Scale$', '', 'i')
-          when lower(v_name) like 'dragonscale %' then 'Dragonscale'
-          when lower(v_name) like 'vaylium %' then 'Vaylium'
-          when lower(v_name) like 'mythril %' then 'Mythril'
-          when lower(v_name) like 'steel %' then 'Steel'
-          when lower(v_name) like 'iron %' then 'Iron'
-          else material
-        end,
-        is_stackable = v_stackable,
-        quantity_step = public.item_quantity_step(v_name, v_type_text)
-    where item_key = public.catalog_key_for_name(v_name);
-
-    if v_convertible and v_convert_scale_item_name <> '' and v_convert_scale_quantity > 0 then
-      v_conversion_material := regexp_replace(v_convert_scale_item_name, '\s+Scale$', '', 'i');
-      perform public.upsert_material_conversion_recipe(
-        v_name,
-        v_name,
-        v_type_text,
-        v_rarity_text,
-        v_conversion_material,
-        v_convert_scale_item_name,
-        v_convert_scale_quantity,
-        100
-      );
-    end if;
-
-    if v_dragon_scale_fragment then
-      perform public.upsert_dragon_scale_fragment(v_name, v_type_text, v_rarity_text, 100);
-    end if;
-  end loop;
-
-  return public.get_exploration_state(p_session_token);
-end;
-$$;
+drop function if exists public.import_loot_items(text,jsonb);
 
 
-
-do $$
-declare
-  v_loot public.loot_items%rowtype;
-  v_pool_name text;
-begin
-  for v_loot in select * from public.loot_items where is_active loop
-    select name into v_pool_name from public.loot_pools where id = v_loot.pool_id;
-    perform public.upsert_item_catalog_entry(
-      v_loot.item_name,
-      v_loot.item_type,
-      v_loot.rarity::text,
-      coalesce(v_pool_name, 'Loot Catalog'),
-      array[]::text[],
-      public.item_quantity_step(v_loot.item_name, v_loot.item_type),
-      v_loot.is_stackable,
-      '{}'::jsonb,
-      '',
-      false,
-      case when v_loot.item_type = 'storage' then public.catalog_storage_capacity(v_loot.item_name) else 0 end,
-      v_loot.notes,
-      true,
-      100
-    );
-  end loop;
-end $$;
 
 drop function if exists public.cleanup_existing_unstackable_item_stacks();
 
@@ -4835,6 +4456,10 @@ begin
 
   select * into v_loot from public.loot_items where id = p_loot_item_id and is_active;
   if v_loot.id is null then raise exception 'Loot item not found.'; end if;
+  if v_loot.catalog_item_id is not null and not public.is_currency_loot_item(v_loot) then
+    return public.add_character_inventory_item(p_session_token,v_character.id,null,null,'','','',v_quantity,
+      p_catalog_item_id=>v_loot.catalog_item_id);
+  end if;
 
   v_item_name := public.normalize_item_name(v_loot.item_name);
   v_item_type := public.normalize_item_type(v_loot.item_type);
@@ -4995,6 +4620,7 @@ begin
   where i.character_id = v_character.id
     and i.parent_item_id is null
     and i.loadout_slot is null
+    and i.item_catalog_id is null and not i.is_independent_item
     and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_item_name))
     and public.normalize_item_type(i.item_type) = public.normalize_item_type(v_item_type)
     and i.rarity = v_rarity
@@ -5317,7 +4943,7 @@ $$;
 -- Consolidated final grants
 grant execute on function public.get_character_ledger(text) to anon, authenticated;
 grant execute on function public.create_campaign_character(text, text, uuid, text, text, text) to anon, authenticated;
-grant execute on function public.ensure_character_starter_armor(uuid) to anon, authenticated;
+revoke execute on function public.ensure_character_starter_armor(uuid) from public, anon, authenticated;
 grant execute on function public.update_campaign_character(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.delete_campaign_character(text, uuid) to anon, authenticated;
 grant execute on function public.set_character_gift_inventory_open(text, uuid, boolean) to anon, authenticated;
@@ -5334,7 +4960,6 @@ grant execute on function public.loot_item_record_to_json(public.loot_items) to 
 grant execute on function public.get_exploration_state(text) to anon, authenticated;
 grant execute on function public.get_exploration_cave_nicknames(text) to anon, authenticated;
 grant execute on function public.set_exploration_cave_nickname(text, int, text) to anon, authenticated;
-grant execute on function public.import_loot_items(text, jsonb) to anon, authenticated;
 grant execute on function public.update_shop_vendor(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.item_catalog_stackable(text, text) to anon, authenticated;
 grant execute on function public.catalog_storage_capacity(text) to anon, authenticated;
@@ -5493,12 +5118,12 @@ for each row execute function public.touch_app_live_update_trigger('battle,chara
 drop trigger if exists app_live_item_catalog on public.item_catalog;
 create trigger app_live_item_catalog
 after insert or update or delete on public.item_catalog
-for each row execute function public.touch_app_live_update_trigger('assets,cities,inventory,exploration');
+for each row execute function public.touch_app_live_update_trigger('assets,cities,inventory,house,wagon,battle,characters,trading-post,exploration');
 
 drop trigger if exists app_live_inventory_items on public.inventory_items;
 create trigger app_live_inventory_items
 after insert or update or delete on public.inventory_items
-for each row execute function public.touch_app_live_update_trigger('battle,inventory,cities,wagon');
+for each row execute function public.touch_app_live_update_trigger('battle,characters,inventory,cities,wagon');
 
 drop trigger if exists app_live_battles on public.battles;
 create trigger app_live_battles
@@ -5733,9 +5358,16 @@ where is_current_residence;
 
 do $$
 begin
-  perform public.upsert_item_catalog_entry('Wood Logs', 'material', 'Common', 'Construction Materials', array['Construction material']::text[], 1, true, '{}'::jsonb, 'Wood', false, 0, 'Construction-ready logs for city projects.', true, 4000);
-  perform public.upsert_item_catalog_entry('Stone Scale', 'ore', 'Common', 'Construction Materials', array['Construction material']::text[], 1, true, '{}'::jsonb, 'Stone', false, 0, 'Measured stone for city projects.', true, 4010);
-  perform public.upsert_item_catalog_entry('Coal', 'ore', 'Uncommon', 'Construction Materials', array['Construction material']::text[], 1, true, '{}'::jsonb, 'Coal', false, 0, 'Usable coal for city projects and crafting.', true, 4020);
+  if exists (select 1 from public.app_data_repairs where repair_key = 'construction-catalog-seed-v1') then return; end if;
+  perform public.upsert_item_catalog_entry(seed.name, seed.kind, seed.rarity, 'Construction Materials',
+    array['Construction material']::text[], 1, true, '{}'::jsonb, seed.material, false, 0, seed.notes, true, seed.rank)
+  from (values
+    ('Wood Logs','material','Common','Wood','Construction-ready logs for city projects.',4000),
+    ('Stone Scale','ore','Common','Stone','Measured stone for city projects.',4010),
+    ('Coal','ore','Uncommon','Coal','Usable coal for city projects and crafting.',4020)
+  ) seed(name,kind,rarity,material,notes,rank)
+  where not exists (select 1 from public.item_catalog c where c.item_key = public.catalog_key_for_name(seed.name));
+  insert into public.app_data_repairs (repair_key) values ('construction-catalog-seed-v1') on conflict do nothing;
 end $$;
 
 create table if not exists public.city_construction_projects (
@@ -6278,7 +5910,10 @@ begin
     if v_item.id is null then raise exception 'Contribution item not found.'; end if;
     if v_item.is_storage or v_item.item_type = 'pet' then raise exception 'Storage containers and pets cannot be consumed for construction.'; end if;
     if v_item.loadout_slot is not null then raise exception 'Remove % from the active loadout before contributing it.', v_item.item_name; end if;
-    if public.catalog_key_for_name(public.normalize_item_name(v_item.item_name)) <> v_catalog.item_key then
+    if v_item.item_catalog_id is distinct from v_catalog.id and (
+      v_item.item_catalog_id is not null or v_item.is_independent_item
+      or public.catalog_key_for_name(public.normalize_item_name(v_item.item_name)) <> v_catalog.item_key
+    ) then
       raise exception '% does not match the required material %.', v_item.item_name, v_catalog.item_name;
     end if;
     if not public.construction_source_item_accessible(v_profile, v_actor, v_item) then
@@ -6287,7 +5922,7 @@ begin
 
     v_remaining := greatest(0, v_requirement.required_quantity - v_requirement.contributed_quantity);
     if v_remaining <= 0 then raise exception '% is already complete.', v_catalog.item_name; end if;
-    v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, coalesce((v_entry->>'quantity')::numeric, 0));
+    v_quantity := public.assert_inventory_item_quantity(v_item, coalesce((v_entry->>'quantity')::numeric, 0));
     if v_quantity > v_item.quantity then raise exception 'Not enough % in that stack.', v_item.item_name; end if;
     if v_quantity > v_remaining then raise exception 'That contribution exceeds the remaining % needed.', v_catalog.item_name; end if;
 
@@ -6958,7 +6593,7 @@ where character_id is not null
   and parent_item_id is null
   and loadout_slot is null
   and is_storage
-  and storage_active;
+  and storage_active and slot_index <> 0;
 
 do $$
 declare
@@ -7467,7 +7102,8 @@ begin
   end if;
 
   if v_target.id = v_item.id then return v_item.id; end if;
-  if v_target.id is not null and public.inventory_items_stackable(v_target, v_item) then
+  if v_target.id is not null and v_item.loadout_slot is null and p_destination_loadout_slot is null
+      and public.inventory_items_stackable(v_target, v_item) then
     update public.inventory_items set quantity = quantity + v_item.quantity, updated_at = now() where id = v_target.id;
     delete from public.inventory_items where id = v_item.id;
     return v_target.id;
@@ -7485,6 +7121,10 @@ begin
 
   if v_target.id is not null then
     perform public.assert_inventory_item_control(p_profile, v_target, p_actor_character_id);
+    if v_source_loadout_slot is not null
+      and not public.loadout_slot_accepts_item(v_source_loadout_slot,v_target.item_type,v_target.is_accessory) then
+      raise exception 'The displaced item cannot occupy that loadout slot.';
+    end if;
     perform public.assert_inventory_item_placement(
       v_target.id, v_target.item_name, v_target.item_type,
       v_source_character_id, v_source_property_id, v_source_parent_item_id,
@@ -7494,9 +7134,9 @@ begin
 
   perform set_config('app.canonical_storage_move', 'on', true);
   if v_target.id is not null then
-    update public.inventory_items set slot_index = 2147483647 where id = v_target.id;
+    update public.inventory_items set slot_index = 2147483647, loadout_slot=null where id = v_target.id;
   end if;
-  update public.inventory_items set slot_index = 2147483646 where id = v_item.id;
+  update public.inventory_items set slot_index = 2147483646, loadout_slot=null where id = v_item.id;
 
   with recursive moving as (
     select item.id from public.inventory_items item where item.id = v_item.id
@@ -7586,6 +7226,10 @@ begin
   select * into v_item from public.inventory_items where id = p_item_id for update;
   if v_item.id is null or v_item.character_id is null then raise exception 'Inventory item not found.'; end if;
   v_character := public.assert_inventory_access(v_profile, v_item.character_id, false);
+  if v_item.item_catalog_id is not null and v_patch ?| array[
+    'name','type','rarity','isStorage','isAccessory','storageCapacity','material','isTwoHanded'
+  ] then raise exception 'Edit shared fields in the Item Catalog.'; end if;
+
 
   if (v_patch ? 'name' or v_patch ? 'type' or v_patch ? 'rarity' or v_patch ? 'quantity'
       or v_patch ? 'isStorage' or v_patch ? 'isAccessory' or v_patch ? 'storageCapacity'
@@ -7680,6 +7324,7 @@ begin
 
     if public.normalize_item_type(v_item.item_type) = 'potion'
       and v_item.potion_strength is not null and v_item.potion_property is not null
+      and not (v_item.modifiers ? 'itemDetails')
     then
       update public.inventory_items
       set item_name = public.format_potion_item_name(v_item.potion_strength, v_item.potion_property, v_item.potion_quality),
@@ -7757,7 +7402,7 @@ begin
         select 1 from public.inventory_items equipped
         where equipped.character_id = v_item.character_id and equipped.loadout_slot = 'shield'
       ) then raise exception 'A heavy two-handed weapon cannot be active with a shield.'; end if;
-      if exists (
+      if v_loadout_slot='active-pet' and exists (
         select 1 from public.inventory_items equipped
         where equipped.character_id = v_item.character_id and equipped.loadout_slot = v_loadout_slot and equipped.id <> v_item.id
       ) then raise exception 'That loadout slot is already occupied.'; end if;
@@ -7816,23 +7461,32 @@ as $$
     'id', p_item.id,
     'characterId', p_item.character_id,
     'propertyId', p_item.property_id,
+    'catalogItemId', p_item.item_catalog_id,
+    'independent', p_item.is_independent_item,
+    'visualIcon', coalesce(nullif(catalog.visual_icon,''),p_item.modifiers #>> '{itemDetails,visualIcon}'),
+    'properties', coalesce(to_jsonb(catalog.properties),p_item.modifiers #> '{itemDetails,properties}','[]'::jsonb),
+    'category', coalesce(catalog.category,p_item.modifiers #>> '{itemDetails,category}'),
+    'abilities', coalesce(catalog.default_modifiers->'abilities','[]'::jsonb) || coalesce(p_item.modifiers->'abilities','[]'::jsonb),
+    'legendaryWeapon', coalesce(catalog.default_modifiers->'legendaryWeapon',p_item.modifiers->'legendaryWeapon'),
     'bookData', p_item.book_data,
     'bookRevision', p_item.book_revision,
     'parentItemId', p_item.parent_item_id,
-    'name', p_item.item_name,
+    'name', coalesce(catalog.item_name, p_item.item_name),
     'displayName', p_item.display_name,
-    'itemDescription', p_item.item_description,
+    'itemDescription', coalesce(nullif(p_item.item_description, ''), catalog.notes, ''),
     'type', p_item.item_type,
-    'rarity', p_item.rarity,
+    'rarity', coalesce(catalog.rarity, p_item.rarity),
     'quantity', p_item.quantity,
     'slotIndex', p_item.slot_index,
     'loadoutSlot', p_item.loadout_slot,
-    'stackable', public.item_catalog_stackable(p_item.item_name, p_item.item_type),
+    'stackable', public.inventory_item_stack_policy(p_item),
+    'quantityStep', public.inventory_item_quantity_step(p_item),
     'isAccessory', p_item.is_accessory,
     'isStorage', p_item.is_storage,
     'storageActive', p_item.storage_active,
     'storageCapacity', p_item.storage_capacity,
-    'modifiers', p_item.modifiers,
+    'modifiers', public.inventory_item_effective_modifiers(p_item),
+    'effects', public.inventory_equipment_effects(p_item),
     'enchantment', p_item.enchantment,
     'runeName', p_item.rune_name,
     'material', p_item.material,
@@ -7842,9 +7496,11 @@ as $$
     'potionProperty', p_item.potion_property,
     'potionQuality', p_item.potion_quality,
     'spellBookForm', p_item.spell_book_form,
-    'canBeEnhanced', public.item_catalog_can_be_enhanced(p_item.item_name, p_item.item_type, p_item.material),
-    'canBeEnchanted', public.item_catalog_can_be_enchanted(p_item.item_name, p_item.item_type, p_item.material)
+    'canBeEnhanced', public.inventory_item_forge_allowed(p_item,false),
+    'canBeEnchanted', public.inventory_item_forge_allowed(p_item,true)
   )
+  from (select 1) singleton
+  left join public.item_catalog catalog on catalog.id = p_item.item_catalog_id
 $$;
 
 -- Retire the parallel storage model only after every item has been preserved.
@@ -7872,6 +7528,80 @@ $$;
 
 -- CANONICAL STORAGE RUNTIME START
 -- No runtime definition below this boundary may reference a retired storage model.
+
+-- Clamp only excess points, after the transaction's final equipped state is known.
+-- A swap can temporarily empty a slot without lowering the final resource cap.
+create or replace function public.reconcile_equipment_resources(p_character_id uuid)
+returns void language plpgsql set search_path = public, pg_temp as $$
+declare
+  v_stats jsonb;
+  v_hp integer;
+  v_mana integer;
+begin
+  select public.character_effective_stats(c) into v_stats from public.characters c where c.id=p_character_id;
+  if v_stats is null then return; end if;
+  v_hp := (v_stats->>'health')::int;
+  v_mana := (v_stats->>'mana')::int;
+  update public.combatants cb set current_hp=least(cb.current_hp,v_hp),current_mana=least(cb.current_mana,v_mana)
+  from public.battles b where b.id=cb.battle_id and b.status='active' and cb.character_id=p_character_id
+    and (cb.current_hp>v_hp or cb.current_mana>v_mana);
+  update public.characters set current_hp=least(current_hp,v_hp),current_mana=least(current_mana,v_mana)
+    where id=p_character_id and (current_hp>v_hp or current_mana>v_mana);
+end
+$$;
+
+create or replace function public.reconcile_equipment_change()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_actor uuid;
+begin
+  if tg_table_name='item_catalog' then
+    for v_actor in select distinct character_id from public.inventory_items
+      where item_catalog_id=new.id and loadout_slot is not null order by character_id loop
+      perform public.reconcile_equipment_resources(v_actor);
+    end loop;
+  elsif tg_table_name='characters' then
+    perform public.reconcile_equipment_resources(new.id);
+  else
+    if tg_op <> 'INSERT' and old.loadout_slot is not null then
+      v_actor := old.character_id;
+      perform public.reconcile_equipment_resources(v_actor);
+    end if;
+    if tg_op <> 'DELETE' and new.loadout_slot is not null and new.character_id is distinct from v_actor then
+      perform public.reconcile_equipment_resources(new.character_id);
+    end if;
+  end if;
+  return null;
+end
+$$;
+
+drop trigger if exists equipment_resources_equipped on public.inventory_items;
+create constraint trigger equipment_resources_equipped after insert on public.inventory_items
+deferrable initially deferred for each row when (new.loadout_slot is not null)
+execute function public.reconcile_equipment_change();
+drop trigger if exists equipment_resources_unequipped on public.inventory_items;
+create constraint trigger equipment_resources_unequipped after delete on public.inventory_items
+deferrable initially deferred for each row when (old.loadout_slot is not null)
+execute function public.reconcile_equipment_change();
+drop trigger if exists equipment_resources_item_changed on public.inventory_items;
+create constraint trigger equipment_resources_item_changed after update on public.inventory_items
+deferrable initially deferred for each row when (
+  (old.loadout_slot is not null or new.loadout_slot is not null) and
+  (old.loadout_slot,old.character_id,old.modifiers,old.item_catalog_id,old.item_type)
+    is distinct from (new.loadout_slot,new.character_id,new.modifiers,new.item_catalog_id,new.item_type)
+) execute function public.reconcile_equipment_change();
+drop trigger if exists equipment_resources_definition_changed on public.item_catalog;
+create constraint trigger equipment_resources_definition_changed after update on public.item_catalog
+deferrable initially deferred for each row when (old.default_modifiers is distinct from new.default_modifiers)
+execute function public.reconcile_equipment_change();
+drop trigger if exists equipment_resources_class_changed on public.characters;
+create constraint trigger equipment_resources_class_changed after update on public.characters
+deferrable initially deferred for each row when (
+  (old.class_key,old.max_hp,old.max_mana) is distinct from (new.class_key,new.max_hp,new.max_mana)
+) execute function public.reconcile_equipment_change();
+
+revoke execute on function public.reconcile_equipment_resources(uuid),public.reconcile_equipment_change()
+  from public, anon, authenticated;
 
 create or replace function public.update_inventory_item_state(
   p_session_token text,
@@ -7970,6 +7700,11 @@ begin
   perform public.ensure_character_additional_storage_activation(p_character_id);
 
   return jsonb_build_object(
+    'equipmentState', (select jsonb_build_object(
+      'effectiveStats', stats.value, 'currentHp', least(c.current_hp,(stats.value->>'health')::int),
+      'currentMana', least(c.current_mana,(stats.value->>'mana')::int))
+      from public.characters c
+      cross join lateral (select public.character_effective_stats(c) value) stats where c.id=p_character_id),
     'items', (
       select coalesce(jsonb_agg(public.inventory_item_record_to_json(item)
         order by coalesce(item.loadout_slot, ''), coalesce(item.parent_item_id, '00000000-0000-0000-0000-000000000000'::uuid),
@@ -8432,17 +8167,25 @@ returns jsonb language plpgsql security definer set search_path = public, extens
 declare v_profile public.profiles%rowtype; v_property public.storage_properties%rowtype; v_item public.inventory_items%rowtype;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
-  if v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can create property items.'; end if;
+  if v_profile.id is null or v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can create property items.'; end if;
   v_property := public.assert_storage_property_access(v_profile, p_home_id, p_actor_character_id);
   if v_property.owner_user_id is distinct from p_owner_user_id then raise exception 'That property does not belong to the selected player.'; end if;
+  if p_modifiers ? 'itemDetails' then
+    v_item.is_independent_item := true;
+    v_item.item_type := public.normalize_item_type(p_item_type);
+    v_item.item_name := public.normalize_item_name(p_item_name);
+    v_item.modifiers := p_modifiers;
+    p_quantity := public.assert_inventory_item_quantity(v_item,p_quantity);
+  else p_quantity := public.assert_valid_item_quantity(p_item_name,p_item_type,p_quantity);
+  end if;
   insert into public.inventory_items(character_id, property_id, parent_item_id, item_name, item_description, item_type, rarity, quantity, slot_index,
     is_accessory, is_storage, storage_active, storage_capacity, modifiers, enchantment, material, enhancement_count, is_two_handed,
-    potion_strength, potion_property, potion_quality)
+    potion_strength, potion_property, potion_quality, is_independent_item)
   values(null, v_property.id, p_parent_item_id, public.normalize_item_name(p_item_name), coalesce(p_item_description, ''), public.normalize_item_type(p_item_type),
-    p_rarity::public.item_rarity, public.assert_valid_item_quantity(p_item_name, p_item_type, p_quantity), p_slot_index,
+    p_rarity::public.item_rarity, p_quantity, p_slot_index,
     coalesce(p_is_accessory, false), coalesce(p_is_storage, false), false, greatest(0, coalesce(p_storage_capacity, 0)),
     coalesce(p_modifiers, '{}'::jsonb), p_enchantment, p_material, greatest(0, least(3, coalesce(p_enhancement_count, 0))),
-    coalesce(p_is_two_handed, false), p_potion_strength, p_potion_property, p_potion_quality)
+    coalesce(p_is_two_handed, false), p_potion_strength, p_potion_property, p_potion_quality, true)
   returning * into v_item;
   return public.inventory_item_record_to_json(v_item);
 end;
@@ -8478,20 +8221,28 @@ begin
   if public.inventory_portable_property_root(v_parent_item_id) is distinct from v_mobile.id then
     raise exception 'The selected slot does not belong to that mobile property.';
   end if;
+  if p_modifiers ? 'itemDetails' then
+    v_item.is_independent_item := true;
+    v_item.item_type := public.normalize_item_type(p_item_type);
+    v_item.item_name := public.normalize_item_name(p_item_name);
+    v_item.modifiers := p_modifiers;
+    p_quantity := public.assert_inventory_item_quantity(v_item,p_quantity);
+  else p_quantity := public.assert_valid_item_quantity(p_item_name,p_item_type,p_quantity);
+  end if;
   insert into public.inventory_items(
     character_id, property_id, parent_item_id, item_name, item_description, item_type,
     rarity, quantity, slot_index, is_accessory, is_storage, storage_active,
     storage_capacity, modifiers, enchantment, material, enhancement_count,
-    is_two_handed, potion_strength, potion_property, potion_quality
+    is_two_handed, potion_strength, potion_property, potion_quality, is_independent_item
   ) values (
     v_mobile.character_id, v_mobile.property_id, v_parent_item_id,
     public.normalize_item_name(p_item_name), coalesce(p_item_description, ''),
     public.normalize_item_type(p_item_type), p_rarity::public.item_rarity,
-    public.assert_valid_item_quantity(p_item_name, p_item_type, p_quantity), p_slot_index,
+    p_quantity, p_slot_index,
     coalesce(p_is_accessory, false), coalesce(p_is_storage, false), false,
     greatest(0, coalesce(p_storage_capacity, 0)), coalesce(p_modifiers, '{}'::jsonb),
     p_enchantment, p_material, greatest(0, least(3, coalesce(p_enhancement_count, 0))),
-    coalesce(p_is_two_handed, false), p_potion_strength, p_potion_property, p_potion_quality
+    coalesce(p_is_two_handed, false), p_potion_strength, p_potion_property, p_potion_quality, true
   ) returning * into v_item;
   return public.inventory_item_record_to_json(v_item);
 end;
@@ -8909,6 +8660,9 @@ begin
   select * into v_item from public.inventory_items where id = p_item_id;
   if v_item.id is null then raise exception 'Property item not found.'; end if;
   perform public.assert_inventory_item_control(v_profile, v_item, p_actor_character_id);
+  if v_item.item_catalog_id is not null and p_patch ?| array[
+    'name','type','rarity','isStorage','isAccessory','storageCapacity','material','isTwoHanded'
+  ] then raise exception 'Edit shared fields in the Item Catalog.'; end if;
   if p_patch ? 'bookData' then
     if v_profile.role is distinct from 'dm'::public.user_role or v_item.item_type<>'book' then raise exception 'Only the Dungeon Master can edit book details.'; end if;
     select * into v_item from public.inventory_items where id=p_item_id for update;
@@ -8938,6 +8692,14 @@ begin
       rarity = case when p_patch ? 'rarity' then (p_patch->>'rarity')::public.item_rarity else rarity end,
       quantity = case when p_patch ? 'quantity' then public.assert_valid_item_quantity(item_name, item_type, (p_patch->>'quantity')::numeric) else quantity end,
       display_name = case when p_patch ? 'displayName' then nullif(left(trim(p_patch->>'displayName'), 80), '') else display_name end,
+      material = case when p_patch ? 'material' then p_patch->>'material' else material end,
+      is_two_handed = case when p_patch ? 'isTwoHanded' then (p_patch->>'isTwoHanded')::boolean else is_two_handed end,
+      is_accessory = case when p_patch ? 'isAccessory' then (p_patch->>'isAccessory')::boolean else is_accessory end,
+      is_storage = case when p_patch ? 'isStorage' then (p_patch->>'isStorage')::boolean else is_storage end,
+      storage_capacity = case when p_patch ? 'storageCapacity' then (p_patch->>'storageCapacity')::int else storage_capacity end,
+      potion_strength = case when p_patch ? 'potionStrength' then p_patch->>'potionStrength' else potion_strength end,
+      potion_property = case when p_patch ? 'potionProperty' then p_patch->>'potionProperty' else potion_property end,
+      potion_quality = case when p_patch ? 'potionQuality' then p_patch->>'potionQuality' else potion_quality end,
       modifiers = case when p_patch ? 'modifiers' then p_patch->'modifiers' else modifiers end,
       updated_at = now()
     where id = p_item_id;
@@ -8959,7 +8721,7 @@ begin
   select * into v_item from public.inventory_items where id = p_item_id for update;
   if v_item.id is null then raise exception 'Property item not found.'; end if;
   perform public.assert_inventory_item_control(v_profile, v_item, p_actor_character_id);
-  v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, p_quantity);
+  v_quantity := public.assert_inventory_item_quantity(v_item, p_quantity);
   if v_quantity >= v_item.quantity then
     if exists (select 1 from public.inventory_items where parent_item_id = v_item.id) then raise exception 'Move every contained item before dropping this storage item.'; end if;
     delete from public.inventory_items where id = v_item.id;
@@ -9219,6 +8981,7 @@ begin
   insert into public.market_products(
     vendor_id, product_key, item_name, item_display_name, description, item_type, rarity,
     price_coin, currency_system_key, stock_quantity, catalog_item_key, shop_section,
+    stocked_catalog_item_id, stocked_independent,
     quantity_step, product_kind, item_is_accessory, item_is_storage, item_storage_capacity,
     item_modifiers, item_enchantment, item_rune_name, item_material, item_enhancement_count,
     item_is_two_handed, item_potion_strength, item_potion_property, item_potion_quality,
@@ -9228,6 +8991,7 @@ begin
     v_vendor.id, public.safe_slug(v_vendor.vendor_key || '-boarded-' || v_item.item_name || '-' || substring(v_item.id::text from 1 for 8)),
     v_item.item_name, v_item.display_name, v_item.item_description, 'pet', v_item.rarity,
     0, 'common', 1, public.catalog_key_for_name(v_item.item_name), v_section.section_name,
+    v_item.item_catalog_id, v_item.is_independent_item,
     1, 'item', v_item.is_accessory, v_item.is_storage, v_item.storage_capacity,
     v_item.modifiers, v_item.enchantment, v_item.rune_name, v_item.material,
     v_item.enhancement_count, v_item.is_two_handed, v_item.potion_strength,
@@ -9342,7 +9106,8 @@ begin
     id, character_id, property_id, parent_item_id, item_name, display_name, item_description,
     item_type, rarity, quantity, slot_index, is_accessory, is_storage, storage_active,
     storage_capacity, modifiers, enchantment, rune_name, material, enhancement_count,
-    is_two_handed, potion_strength, potion_property, potion_quality, spell_book_form
+    is_two_handed, potion_strength, potion_property, potion_quality, spell_book_form,
+    item_catalog_id, is_independent_item
   ) values (
     coalesce(v_product.boarded_item_id, gen_random_uuid()), v_location_character_id, v_location_property_id,
     v_destination.destination_parent_item_id, v_product.item_name, v_product.item_display_name,
@@ -9350,7 +9115,8 @@ begin
     v_product.item_is_accessory, false, false, 0, v_product.item_modifiers,
     v_product.item_enchantment, v_product.item_rune_name, v_product.item_material,
     v_product.item_enhancement_count, v_product.item_is_two_handed, v_product.item_potion_strength,
-    v_product.item_potion_property, v_product.item_potion_quality, v_product.item_spell_book_form
+    v_product.item_potion_property, v_product.item_potion_quality, v_product.item_spell_book_form,
+    v_product.stocked_catalog_item_id, v_product.stocked_independent
   );
   delete from public.market_products where id = v_product.id;
   return public.get_discovered_cities(p_session_token);
@@ -9495,7 +9261,7 @@ begin
   if v_source.id is null or v_source.character_id is distinct from p_from_character_id then raise exception 'A trade item is no longer held by the expected character.'; end if;
   if v_target_character.id is null then raise exception 'Receiving character was not found.'; end if;
   if v_source.loadout_slot is not null and public.normalize_item_type(v_source.item_type) <> 'pet' then raise exception 'A trade item is currently equipped.'; end if;
-  v_quantity := public.assert_valid_item_quantity(v_source.item_name, v_source.item_type, greatest(0.5, coalesce(p_quantity, 1)));
+  v_quantity := public.assert_inventory_item_quantity(v_source, greatest(0.5, coalesce(p_quantity, 1)));
   if v_quantity > v_source.quantity then raise exception 'A trade item quantity is no longer available.'; end if;
   v_label := public.format_item_quantity(v_quantity) || ' ' || coalesce(v_source.display_name, v_source.item_name);
 
@@ -9562,13 +9328,14 @@ begin
       item_name, display_name, item_description, item_type, rarity, quantity,
       is_accessory, is_storage, storage_active, storage_capacity, modifiers,
       enchantment, rune_name, material, enhancement_count, is_two_handed,
-      potion_strength, potion_property, potion_quality, spell_book_form, book_data
+      potion_strength, potion_property, potion_quality, spell_book_form, book_data, item_catalog_id, is_independent_item
     ) values (
       v_target_character.id, null, null, v_slot, null,
       v_source.item_name, v_source.display_name, v_source.item_description, v_source.item_type, v_source.rarity, v_quantity,
       v_source.is_accessory, false, false, 0, v_source.modifiers,
       v_source.enchantment, v_source.rune_name, v_source.material, v_source.enhancement_count, v_source.is_two_handed,
-      v_source.potion_strength, v_source.potion_property, v_source.potion_quality, v_source.spell_book_form, v_source.book_data
+      v_source.potion_strength, v_source.potion_property, v_source.potion_quality, v_source.spell_book_form, v_source.book_data,
+      v_source.item_catalog_id, v_source.is_independent_item
     );
     update public.inventory_items set quantity = quantity - v_quantity, updated_at = now() where id = v_source.id;
   end if;
@@ -10003,14 +9770,14 @@ grant execute on function public.update_house_inventory_item_state(text, uuid, u
 grant execute on function public.drop_house_inventory_item_quantity(text, uuid, uuid, numeric) to anon, authenticated;
 grant execute on function public.update_mobile_home_item_state(text, uuid, uuid, jsonb) to anon, authenticated;
 grant execute on function public.drop_mobile_home_item_quantity(text, uuid, uuid, numeric) to anon, authenticated;
-grant execute on function public.place_pet_item_in_stable_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, integer, boolean) to anon, authenticated;
-grant execute on function public.place_pet_item_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, integer, boolean) to anon, authenticated;
+revoke execute on function public.place_pet_item_in_stable_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, integer, boolean) from public, anon, authenticated;
+revoke execute on function public.place_pet_item_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, integer, boolean) from public, anon, authenticated;
 grant execute on function public.accessible_crafting_items(uuid, text) to anon, authenticated;
 grant execute on function public.crafting_house_is_accessible(uuid, text) to anon, authenticated;
 grant execute on function public.house_item_quantity_by_name(uuid, text, text) to anon, authenticated;
-grant execute on function public.consume_house_item_by_name(uuid, text, numeric, text) to anon, authenticated;
+revoke execute on function public.consume_house_item_by_name(uuid, text, numeric, text) from public, anon, authenticated;
 grant execute on function public.crafting_selection_item(uuid, text, uuid, text) to anon, authenticated;
-grant execute on function public.consume_crafting_selection(uuid, text, uuid, numeric, text) to anon, authenticated;
+revoke execute on function public.consume_crafting_selection(uuid, text, uuid, numeric, text) from public, anon, authenticated;
 grant execute on function public.brewery_available_items(uuid, text) to anon, authenticated;
 grant execute on function public.board_pet_at_stable(text, uuid, uuid, uuid) to anon, authenticated;
 grant execute on function public.get_stable_boarding_options(text, uuid, uuid) to anon, authenticated;
@@ -10192,13 +9959,15 @@ set search_path = public
 as $$
   select jsonb_build_object(
     'itemId', p_item.id,
-    'name', p_item.item_name,
+    'name', coalesce(c.item_name, p_item.item_name),
     'displayName', coalesce(p_item.display_name, ''),
-    'description', coalesce(p_item.item_description, ''),
+    'description', coalesce(nullif(p_item.item_description, ''), c.notes, ''),
     'type', p_item.item_type,
-    'rarity', p_item.rarity,
+    'rarity', coalesce(c.rarity, p_item.rarity),
     'quantity', p_quantity,
-    'modifiers', p_item.modifiers,
+    'modifiers', public.inventory_item_effective_modifiers(p_item),
+    'effects', public.inventory_equipment_effects(p_item),
+    'abilities', coalesce(c.default_modifiers->'abilities','[]'::jsonb) || coalesce(p_item.modifiers->'abilities','[]'::jsonb),
     'enchantment', p_item.enchantment,
     'runeName', p_item.rune_name,
     'material', p_item.material,
@@ -10210,6 +9979,8 @@ as $$
     'potionQuality', p_item.potion_quality,
     'spellBookForm', p_item.spell_book_form
   )
+  from (select 1) anchor
+  left join public.item_catalog c on c.id = p_item.item_catalog_id
 $$;
 
 create or replace function public.trading_post_listing_record_to_json(
@@ -10452,7 +10223,7 @@ begin
   then raise exception 'That item is not in the selected character inventory.'; end if;
   if v_item.loadout_slot is not null then raise exception 'Unequip that item before listing it.'; end if;
   if public.normalize_item_type(v_item.item_type) = 'pet' then raise exception 'Animals cannot be entered through the Trading Post.'; end if;
-  v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, p_quantity);
+  v_quantity := public.assert_inventory_item_quantity(v_item, p_quantity);
   if v_item.is_storage then v_quantity := 1; end if;
   if v_quantity > v_item.quantity then raise exception 'You cannot list more than you currently own.'; end if;
   if exists (select 1 from public.trading_post_listings listing where listing.listed_item_id = v_item.id and listing.status in ('pending_approval', 'active')) then
@@ -10685,7 +10456,7 @@ begin
     then raise exception 'An offered item is not in the selected character inventory.'; end if;
     if v_item.loadout_slot is not null then raise exception 'Unequip offered items first.'; end if;
     if public.normalize_item_type(v_item.item_type) = 'pet' then raise exception 'Animals cannot be offered through the Trading Post.'; end if;
-    v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, coalesce(nullif(v_entry->>'quantity', '')::numeric, 0));
+    v_quantity := public.assert_inventory_item_quantity(v_item, coalesce(nullif(v_entry->>'quantity', '')::numeric, 0));
     if v_item.is_storage then v_quantity := 1; end if;
     if v_quantity > v_item.quantity then raise exception 'An offered item quantity exceeds what is currently owned.'; end if;
     insert into public.trading_post_offer_items (offer_id, inventory_item_id, item_snapshot, quantity)
@@ -10909,13 +10680,232 @@ begin
   end if;
   select string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality) into v_text
     from jsonb_array_elements(public.book_plain_pages(p_book_data)) with ordinality page(value,ordinality);
-  insert into public.inventory_items(character_id,property_id,parent_item_id,slot_index,item_name,item_description,item_type,rarity,quantity,book_data)
-    values(v_character_id,v_property_id,v_parent,(p_location->>'slotIndex')::integer,p_name,v_text,'book',p_rarity::public.item_rarity,1,p_book_data)
+  insert into public.inventory_items(character_id,property_id,parent_item_id,slot_index,item_name,item_description,item_type,rarity,quantity,book_data,is_independent_item)
+    values(v_character_id,v_property_id,v_parent,(p_location->>'slotIndex')::integer,p_name,v_text,'book',p_rarity::public.item_rarity,1,p_book_data,true)
     returning * into v_item;
   return public.inventory_item_record_to_json(v_item);
 end $$;
 revoke all on function public.create_inventory_book(text,jsonb,text,text,jsonb) from public,anon,authenticated;
 grant execute on function public.create_inventory_book(text,jsonb,text,text,jsonb) to anon,authenticated;
+
+-- Shared parsing is used by the writer and the hypothetical loadout. No item
+-- row is created here, including when the function is used for a preview.
+create or replace function public.item_design_candidate(p_draft jsonb, p_permanent boolean)
+returns public.inventory_items language plpgsql stable set search_path = public,pg_temp as $$
+declare
+  v_item public.inventory_items;
+  v_document jsonb := coalesce(p_draft->'defaultModifiers','{}'::jsonb);
+  v_defaults jsonb := v_document->'grantDefaults';
+  v_stats jsonb;
+  v_mythril boolean;
+begin
+  if jsonb_typeof(p_draft) is distinct from 'object' or jsonb_typeof(v_document) <> 'object' then
+    raise exception 'Enter a valid item design.';
+  end if;
+  v_item.item_name := trim(coalesce(p_draft->>'name',''));
+  v_item.item_type := p_draft->>'type';
+  if length(v_item.item_name) not between 1 and 120 or v_item.item_type is null
+     or v_item.item_type <> public.normalize_item_type(v_item.item_type) or v_item.item_type='currency'
+     or length(p_draft->>'notes')>1500 or length(p_draft->>'material')>80 then raise exception 'Enter a valid item name and type.'; end if;
+  v_item.item_description := coalesce(p_draft->>'notes','');
+  v_item.rarity := coalesce(p_draft->>'rarity','Common')::public.item_rarity;
+  v_item.material := trim(coalesce(p_draft->>'material',''));
+  v_item.is_independent_item := not p_permanent;
+  v_item.is_accessory := v_item.item_type='accessory' or coalesce((p_draft->>'isAccessory')::boolean,false);
+  v_item.is_storage := v_item.item_type='storage';
+  v_item.is_two_handed := coalesce((p_draft->>'isTwoHanded')::boolean,false);
+  v_item.storage_capacity := coalesce((p_draft->>'storageCapacity')::int,0);
+  if (v_item.is_two_handed and v_item.item_type <> 'weapon') or
+    (v_item.is_storage and v_item.storage_capacity not between 1 and 500) then
+    raise exception 'Review handedness or storage capacity.';
+  end if;
+  v_mythril := lower(v_item.material)='mythril';
+  perform public.validate_equipment_effects(v_document, v_item.item_type in ('weapon','armor','shield','accessory') or v_item.is_accessory);
+  perform public.validate_item_authoring_metadata(v_document,v_item.item_type,v_item.rarity::text,
+    v_item.item_type in ('weapon','shield','armor','tool') and
+      (case when p_permanent then coalesce((p_draft->>'canBeEnhanced')::boolean,false) else v_mythril end),
+    v_item.item_type in ('weapon','shield','tool') and
+      (case when p_permanent then coalesce((p_draft->>'canBeEnchanted')::boolean,false) else v_mythril end));
+  v_item.potion_strength := v_defaults->>'potionStrength';
+  v_item.potion_property := v_defaults->>'potionProperty';
+  v_item.potion_quality := nullif(v_defaults->>'potionQuality','');
+  v_item.enhancement_count := jsonb_array_length(coalesce(v_defaults->'enhancements','[]'::jsonb));
+  v_item.enchantment := case when v_defaults ? 'spellId' then
+    (select name from public.spell_catalog where id=(v_defaults->>'spellId')::uuid) end;
+  v_stats := public.item_starting_enhancement_modifiers(v_defaults);
+  v_item.modifiers := (v_document - 'grantDefaults')
+    || public.equipment_flat_totals(v_document,v_stats)
+    || jsonb_build_object('itemDetails',jsonb_strip_nulls(jsonb_build_object(
+        'category',p_draft->>'category','properties',p_draft->'properties','visualIcon',nullif(p_draft->>'visualIcon',''),
+        'quantityStep',coalesce(p_draft->'quantityStep','1'::jsonb),'stackable',coalesce(p_draft->'stackable','true'::jsonb))));
+  perform public.validate_item_authoring_metadata(v_item.modifiers,v_item.item_type,v_item.rarity::text,false,false);
+  return v_item;
+end
+$$;
+
+create or replace function public.save_guided_item(
+  p_session_token text, p_draft jsonb, p_destination jsonb default null,
+  p_catalog_id uuid default null, p_source_id uuid default null, p_instance_id uuid default null
+)
+returns jsonb language plpgsql security definer set search_path=public, pg_temp as $$
+declare
+  v_profile public.profiles;
+  v_design public.inventory_items;
+  v_existing public.inventory_items;
+  v_definition jsonb;
+  v_saved jsonb;
+  v_patch jsonb;
+  v_character uuid := nullif(p_destination->>'characterId','')::uuid;
+  v_actor uuid := coalesce(nullif(p_destination->>'actorCharacterId','')::uuid,v_character);
+  v_home uuid := nullif(p_destination->>'homeId','')::uuid;
+  v_parent uuid := nullif(p_destination->>'parentItemId','')::uuid;
+  v_slot int := nullif(p_destination->>'slotIndex','')::integer;
+  v_quantity numeric := coalesce((p_destination->>'quantity')::numeric,1);
+  v_permanent boolean := p_draft->>'persistence'='permanent';
+begin
+  v_profile := public.require_dm_profile(p_session_token);
+  if coalesce(p_draft->>'persistence','') not in ('permanent','one-off')
+    or (v_permanent and p_instance_id is not null) or (not v_permanent and (p_catalog_id is not null or p_source_id is not null))
+    or (p_catalog_id is not null and p_source_id is not null)
+    or (p_catalog_id is not null and v_character is not null)
+    or (v_permanent and v_home is not null) then raise exception 'Choose a valid item destination.'; end if;
+  if p_draft->>'type'<>'currency' or not (v_permanent and p_catalog_id is not null) then
+    v_design := public.item_design_candidate(p_draft,v_permanent);
+  end if;
+  if v_permanent then
+    v_definition := public.save_item_catalog_definition(p_session_token,p_catalog_id,p_source_id,
+      p_draft - array['persistence','isAccessory','bookData']::text[]);
+    if v_character is not null then
+      if v_quantity <= 0 or mod(v_quantity,(v_definition->>'quantityStep')::numeric)<>0 then
+        raise exception 'Choose a positive quantity in the item''s allowed increments.';
+      end if;
+      v_saved := public.add_character_inventory_item(p_session_token,v_character,v_parent,v_slot,
+        '', '', '', v_quantity,p_catalog_item_id=>(v_definition->>'id')::uuid);
+    end if;
+    return jsonb_build_object('definition',v_definition,'item',v_saved);
+  end if;
+
+  if p_instance_id is not null then
+    select * into v_existing from public.inventory_items where id=p_instance_id for update;
+    if v_existing.id is null or v_existing.item_catalog_id is not null then
+      raise exception 'Edit the catalog definition for linked items.';
+    end if;
+    perform public.assert_inventory_item_control(v_profile,v_existing,v_actor);
+    if exists (select 1 from public.inventory_items child
+      where child.parent_item_id=v_existing.id
+        and (not v_design.is_storage or child.slot_index>=v_design.storage_capacity
+          or public.portable_property_kind(v_existing.item_name,v_existing.item_type)
+             is distinct from public.portable_property_kind(v_design.item_name,v_design.item_type))) then
+      raise exception 'Move the affected contents before changing this storage.';
+    end if;
+    if (v_existing.item_type is distinct from v_design.item_type or v_existing.material is distinct from v_design.material)
+      and ((nullif(v_existing.enchantment,'') is not null and not public.inventory_item_forge_allowed(v_design,true))
+        or (v_existing.enhancement_count>0 and not public.inventory_item_forge_allowed(v_design,false))) then
+      raise exception 'Choose a type and material that support the item''s existing forge effects.';
+    end if;
+    if not public.inventory_item_stack_policy(v_design) and v_existing.quantity>1 then
+      raise exception 'Split the stack before changing this item to an individual item.';
+    end if;
+    perform public.assert_inventory_item_quantity(v_design,v_existing.quantity);
+    if v_existing.loadout_slot is not null and (
+      not public.loadout_slot_accepts_item(v_existing.loadout_slot,v_design.item_type,v_design.is_accessory)
+      or (v_existing.loadout_slot='weapon' and v_design.is_two_handed and exists (
+        select 1 from public.inventory_items i where i.character_id=v_existing.character_id and i.loadout_slot='shield'))
+    ) then raise exception 'Unequip this item before changing how it fits the loadout.'; end if;
+    v_patch := jsonb_build_object('name',v_design.item_name,'type',v_design.item_type,'rarity',v_design.rarity,
+      'itemDescription',v_design.item_description,'isAccessory',v_design.is_accessory,'isStorage',v_design.is_storage,
+      'storageCapacity',v_design.storage_capacity,'material',v_design.material,'isTwoHanded',v_design.is_two_handed,
+      'potionStrength',v_design.potion_strength,'potionProperty',v_design.potion_property,'potionQuality',v_design.potion_quality,
+      'modifiers',coalesce((select jsonb_object_agg(entry.key,entry.value)
+        from jsonb_each(v_existing.modifiers) entry
+        where entry.key not in ('effects','abilities','legendaryWeapon','itemDetails','grantDefaults')
+          and not (public.equipment_flat_totals('{}',v_existing.modifiers) ? entry.key)), '{}'::jsonb)
+        || v_design.modifiers);
+    if v_existing.property_id is not null or public.inventory_portable_property_root(v_existing.id) is not null then
+      v_saved := public.update_house_inventory_item_state(p_session_token,p_instance_id,v_actor,v_patch);
+    else
+      v_saved := public.update_inventory_item_state(p_session_token,p_instance_id,v_patch);
+    end if;
+  else
+    if v_character is null and v_home is null then raise exception 'Choose a character or a property for this one-off.'; end if;
+    perform public.assert_inventory_item_quantity(v_design,v_quantity);
+    if not public.inventory_item_stack_policy(v_design) and v_quantity<>1 then raise exception 'Grant this item one at a time.'; end if;
+    if v_design.item_type='book' and p_draft ? 'bookData' and p_draft->'bookData'<>'null'::jsonb then
+      if v_slot is null and v_home is null then
+        perform 1 from public.characters where id=v_character for update;
+        v_slot := public.first_free_character_slot(v_character);
+        if v_slot is null then raise exception 'Inventory full.'; end if;
+      end if;
+      v_saved := public.create_inventory_book(p_session_token,p_destination || jsonb_build_object('slotIndex',v_slot),
+        v_design.item_name,v_design.rarity::text,p_draft->'bookData');
+      update public.inventory_items set modifiers=v_design.modifiers where id=(v_saved->>'id')::uuid returning * into v_existing;
+      v_saved := public.inventory_item_record_to_json(v_existing);
+    elsif v_home is not null and p_destination->>'homeSource'='static' then
+      v_saved := public.add_home_inventory_item(p_session_token,(p_destination->>'ownerUserId')::uuid,v_home,v_actor,
+        v_parent,v_slot,v_design.item_name,v_design.item_type,v_design.rarity::text,v_quantity,v_design.is_storage,v_design.storage_capacity,
+        v_design.modifiers,v_design.enchantment,v_design.material,v_design.enhancement_count,v_design.is_two_handed,v_design.potion_strength,
+        v_design.potion_property,v_design.potion_quality,v_design.item_description,v_design.is_accessory);
+    elsif v_home is not null and p_destination->>'homeSource'='mobile' then
+      v_saved := public.add_mobile_home_inventory_item(p_session_token,v_home,v_actor,
+        v_parent,v_slot,v_design.item_name,v_design.item_type,v_design.rarity::text,v_quantity,v_design.is_storage,v_design.storage_capacity,
+        v_design.modifiers,v_design.enchantment,v_design.material,v_design.enhancement_count,v_design.is_two_handed,v_design.potion_strength,
+        v_design.potion_property,v_design.potion_quality,v_design.item_description,v_design.is_accessory);
+    elsif v_home is null then
+      v_saved := public.add_character_inventory_item(p_session_token,v_character,v_parent,v_slot,
+        v_design.item_name,v_design.item_type,v_design.rarity::text,v_quantity,v_design.is_storage,v_design.storage_capacity,
+        v_design.modifiers,v_design.enchantment,v_design.material,v_design.enhancement_count,v_design.is_two_handed,v_design.potion_strength,
+        v_design.potion_property,v_design.potion_quality,v_design.item_description,v_design.is_accessory,p_independent=>true);
+    else raise exception 'Choose a valid property slot.';
+    end if;
+  end if;
+  return jsonb_build_object('item',v_saved);
+end
+$$;
+
+create or replace function public.preview_item_equipment(
+  p_session_token text, p_character_id uuid, p_slot text, p_draft jsonb, p_instance_id uuid default null
+)
+returns jsonb language plpgsql stable security definer set search_path=public, pg_temp as $$
+declare
+  v_character public.characters;
+  v_item public.inventory_items;
+  v_occupied public.inventory_items;
+  v_current public.inventory_items[];
+  v_projected jsonb;
+  v_before jsonb;
+  v_conflict text;
+begin
+  perform public.require_dm_profile(p_session_token);
+  select * into v_character from public.characters where id=p_character_id;
+  if not found then raise exception 'Choose an existing character.'; end if;
+  v_item := public.item_design_candidate(p_draft,p_draft->>'persistence'='permanent');
+  if not public.loadout_slot_accepts_item(p_slot,v_item.item_type,v_item.is_accessory) or p_slot='active-pet' then
+    raise exception 'Choose an eligible equipment slot.';
+  end if;
+  v_item.loadout_slot := p_slot;
+  v_current := array(select i from public.inventory_items i where i.character_id=p_character_id and i.loadout_slot is not null);
+  select i.* into v_occupied from unnest(v_current) i where i.loadout_slot=p_slot;
+  v_conflict := case
+    when p_slot='weapon' and v_item.is_two_handed and exists (select 1 from unnest(v_current) i where i.loadout_slot='shield') then 'Remove the shield before equipping a two-handed weapon.'
+    when p_slot='shield' and exists (select 1 from unnest(v_current) i where i.loadout_slot='weapon' and i.is_two_handed) then 'Remove the two-handed weapon before equipping this shield.'
+    end;
+  v_before := public.compute_equipment_stats(v_character,v_current);
+  if v_conflict is not null then return jsonb_build_object('conflict',v_conflict,'current',v_before); end if;
+  v_projected := public.compute_equipment_stats(v_character,
+    array(select i from unnest(v_current) i where i.loadout_slot<>p_slot and i.id is distinct from p_instance_id) || array[v_item]);
+  return jsonb_build_object('current',v_before,'projected',v_projected,
+    'replaced', coalesce(v_occupied.display_name,(select c.item_name from public.item_catalog c where c.id=v_occupied.item_catalog_id),v_occupied.item_name),
+    'hp',least(v_character.current_hp,(v_before->>'health')::int),
+    'mana',least(v_character.current_mana,(v_before->>'mana')::int),
+    'projectedHp',least(v_character.current_hp,(v_before->>'health')::int,(v_projected->>'health')::int),
+    'projectedMana',least(v_character.current_mana,(v_before->>'mana')::int,(v_projected->>'mana')::int));
+end
+$$;
+revoke execute on function public.item_design_candidate(jsonb,boolean) from public,anon,authenticated;
+revoke execute on function public.save_guided_item(text,jsonb,jsonb,uuid,uuid,uuid),
+  public.preview_item_equipment(text,uuid,text,jsonb,uuid) from public,anon,authenticated;
+grant execute on function public.save_guided_item(text,jsonb,jsonb,uuid,uuid,uuid) to anon,authenticated;
+grant execute on function public.preview_item_equipment(text,uuid,text,jsonb,uuid) to anon,authenticated;
 
 -- New entry points deliberately have no old-schema fallback. This keeps a freshly
 -- deployed editor from reaching a pre-update writer that truncates plain text.
@@ -10945,6 +10935,300 @@ revoke all on function public.save_library_book(text,uuid,uuid,jsonb), public.sa
 grant execute on function public.save_library_book(text,uuid,uuid,jsonb) to anon,authenticated;
 grant execute on function public.save_inventory_book(text,uuid,uuid,jsonb) to anon,authenticated;
 -- BOOK_INVENTORY_CREATE_END
+
+-- Controlled workbook imports and their recoverable snapshots.
+create table if not exists public.item_workbook_versions (
+  id uuid primary key default gen_random_uuid(),
+  kind text not null check (kind in ('import','export','configuration')),
+  approved_by uuid references public.profiles(id) on delete set null,
+  approver_name text not null,
+  created_at timestamptz not null default now(),
+  filename text not null,
+  original_file bytea,
+  before_state jsonb not null,
+  approved_state jsonb not null,
+  summary jsonb not null
+);
+alter table public.item_workbook_versions enable row level security;
+revoke all on public.item_workbook_versions from public,anon,authenticated;
+
+create or replace function public.item_workbook_snapshot()
+returns jsonb language sql stable set search_path=public,pg_temp as $$
+  select jsonb_build_object(
+    'catalog',coalesce((select jsonb_agg(public.catalog_record_to_json(c) order by c.id) from public.item_catalog c),'[]'::jsonb),
+    'loot',coalesce((select jsonb_agg(public.loot_item_record_to_json(l) || jsonb_build_object(
+      'catalogId',coalesce(l.catalog_item_id,(select c.id from public.item_catalog c
+        where c.item_key=public.catalog_key_for_name(l.item_name) limit 1))) order by l.id) from public.loot_items l),'[]'::jsonb),
+    'conversions',coalesce((
+      select jsonb_agg(jsonb_build_object('name',coalesce(r.item_name,d.item_name),
+        'convertible',r.recipe_key is not null,
+        'convertScaleItem',coalesce(r.scale_item_name,''),
+        'convertScaleNumber',coalesce(r.scale_quantity,0),
+        'dragonFragment',d.item_key is not null) order by coalesce(r.recipe_key,d.item_key))
+      from (select * from public.material_conversion_recipes where is_active) r
+      full join (select * from public.dragon_scale_fragment_catalog where is_active) d on d.item_key=r.recipe_key
+    ),'[]'::jsonb),
+    'settings',coalesce((select settings from public.loot_workbook_settings where id='default'),'{}'::jsonb),
+    'biomes',coalesce((select settings->'biomes' from public.loot_workbook_settings where id='default'),'["Any","Caves","Goblins","Elven","Volcano","Mountains","Snow","Voidlands"]'::jsonb),
+    'difficulties',coalesce((select settings->'difficulties' from public.loot_workbook_settings where id='default'),'[1,2,3,4,5]'::jsonb))
+$$;
+revoke execute on function public.item_workbook_snapshot() from public,anon,authenticated;
+
+create or replace function public.get_item_workbook_state(
+  p_session_token text, p_version uuid default null, p_variant text default 'approved'
+)
+returns jsonb language plpgsql stable security definer set search_path=public,pg_temp as $$
+declare v_state jsonb; v_version public.item_workbook_versions;
+begin
+  perform public.require_dm_profile(p_session_token);
+  if p_version is not null then
+    select * into v_version from public.item_workbook_versions where id=p_version;
+    if not found then raise exception 'Workbook version not found.'; end if;
+    if p_variant='original' then
+      if v_version.original_file is null then raise exception 'This version has no original upload.'; end if;
+      return jsonb_build_object('data',encode(v_version.original_file,'base64'),'filename',v_version.filename);
+    elsif p_variant='before' then return v_version.before_state;
+    elsif p_variant='approved' then return v_version.approved_state;
+    else raise exception 'Choose a valid workbook version.'; end if;
+  end if;
+  v_state := public.item_workbook_snapshot();
+  return v_state || jsonb_build_object('fingerprint',md5(v_state::text),'history',(
+    select coalesce(jsonb_agg(jsonb_build_object('id',id,'kind',kind,'createdAt',created_at,
+      'actor',approver_name,'filename',filename,'summary',summary) order by created_at desc),'[]'::jsonb)
+    from (select id,kind,created_at,approver_name,filename,summary from public.item_workbook_versions order by created_at desc,id desc limit 100) history
+  ));
+end
+$$;
+
+create or replace function public.write_item_workbook_loot(p_patch jsonb, p_loot uuid, p_catalog uuid, p_state jsonb)
+returns void language plpgsql set search_path=public,pg_temp as $$
+declare
+  v_catalog public.item_catalog;
+  v_old public.loot_items;
+  v_pool uuid;
+  v_biomes text[];
+  v_rarity public.item_rarity := (p_patch->>'rarity')::public.item_rarity;
+  v_type text := p_patch->>'type';
+  v_name text := p_patch->>'name';
+  v_active boolean := (p_patch->>'active')::boolean;
+  v_weight numeric := (p_patch->>'weight')::numeric;
+  v_min numeric := (p_patch->>'minQuantity')::numeric;
+  v_max numeric := (p_patch->>'maxQuantity')::numeric;
+  v_min_diff int := (p_patch->>'minDifficulty')::int;
+  v_max_diff int := (p_patch->>'maxDifficulty')::int;
+  v_approved boolean := (p_patch->>'ascendantApproved')::boolean;
+  v_legacy boolean;
+  v_link uuid;
+begin
+  select * into v_old from public.loot_items where id=p_loot for update;
+  if p_loot is not null and v_old.id is null then raise exception 'The loot entry no longer exists.'; end if;
+  select * into v_catalog from public.item_catalog where id=coalesce(p_catalog,v_old.catalog_item_id);
+  v_legacy := v_old.id is not null and v_old.catalog_item_id is null and row(v_name,v_type,v_rarity) is not distinct from
+    row(v_old.item_name,v_old.item_type,v_old.rarity);
+  if p_catalog is not null and (v_catalog.id is null
+     or (v_old.catalog_item_id is not null and v_old.catalog_item_id<>p_catalog)
+     or (row(v_catalog.item_name,v_catalog.item_type,v_catalog.rarity) is distinct from row(v_name,v_type,v_rarity) and not v_legacy)) then
+    raise exception 'The loot identity must match its catalog definition.';
+  end if;
+  if v_name is null or length(v_name) not between 1 and 120 or v_type is null or public.normalize_item_type(v_type)<>v_type
+    or v_rarity is null or v_active is null or v_approved is null or v_weight is null or v_weight not between 0 and 1000000000
+    or v_min is null or v_max is null or v_min<0.5 or v_max<v_min or v_max>1000000000 or mod(v_min,0.5)<>0 or mod(v_max,0.5)<>0
+    or v_min_diff is null or v_max_diff is null or not (p_state->'difficulties' @> jsonb_build_array(v_min_diff,v_max_diff)) or v_max_diff<v_min_diff
+    or jsonb_typeof(p_patch->'biomes') is distinct from 'array' or jsonb_typeof(p_patch->'stackable') is distinct from 'boolean'
+    or jsonb_typeof(p_patch->'towerBaseOnly') is distinct from 'boolean' or length(coalesce(p_patch->>'notes',''))>1500 then
+    raise exception 'Review loot quantities, weights, type, and difficulty range.';
+  end if;
+  if v_active and v_catalog.id is not null and not v_catalog.is_active then raise exception 'Restore this catalog item before enabling its loot.'; end if;
+  if v_active and v_rarity::text='Ascendant' and (not v_approved or v_weight<=0) then raise exception 'Approve an independent positive Ascendant weight.'; end if;
+  if p_loot is null and v_catalog.id is null then raise exception 'Create a catalog definition before enabling loot.'; end if;
+  if v_old.id is null or v_old.catalog_item_id is not null or not v_legacy then
+    v_link := v_catalog.id;
+  end if;
+  if v_link is not null and v_type<>'currency' and
+    (mod(v_min,v_catalog.quantity_step)<>0 or mod(v_max,v_catalog.quantity_step)<>0
+     or ((not v_catalog.is_stackable or v_type in ('storage','pet','book','spell book')) and (v_min<>1 or v_max<>1))) then
+    raise exception 'Loot quantities must match catalog units. Individual items are granted one at a time.';
+  end if;
+  if v_type='currency' and (v_old.id is null or not public.is_currency_loot_item(v_old) or lower(v_old.item_name)<>lower(v_name)) then
+    raise exception 'Currency loot must use an existing configured wallet unit.';
+  end if;
+  if exists(select 1 from public.loot_items i where lower(trim(i.item_name))=lower(trim(v_name)) and i.id is distinct from p_loot) then
+    raise exception 'Another loot entry already uses that name.';
+  end if;
+  select array_agg(value order by ord) into v_biomes from jsonb_array_elements_text(p_patch->'biomes') with ordinality biome(value,ord);
+  if cardinality(coalesce(v_biomes,'{}')) not between 1 and 30 or not p_state->'biomes' @> to_jsonb(v_biomes)
+    or cardinality(v_biomes)<>(select count(distinct entry) from unnest(v_biomes) entry) then raise exception 'Choose valid, unique biomes.'; end if;
+  v_pool := v_old.pool_id;
+  if v_old.id is null or v_old.item_type<>v_type then
+    insert into public.loot_pools(pool_key,name,description,display_order)
+    values ('catalog-'||replace(v_type,' ','-'),initcap(v_type)||' Catalog','Workbook loot group.',100)
+    on conflict (pool_key) do nothing;
+    select id into v_pool from public.loot_pools where pool_key='catalog-'||replace(v_type,' ','-');
+  end if;
+  insert into public.loot_items(id,pool_id,item_name,item_type,rarity,generator_biomes,difficulty_min,difficulty_max,loot_weight,
+    tower_base_only,is_stackable,min_quantity,max_quantity,notes,is_active,catalog_item_id,ascendant_approved)
+  values (coalesce(p_loot,gen_random_uuid()),v_pool,v_name,v_type,v_rarity,v_biomes,v_min_diff,v_max_diff,v_weight,
+    (p_patch->>'towerBaseOnly')::boolean,(p_patch->>'stackable')::boolean,v_min,v_max,coalesce(p_patch->>'notes',''),v_active,
+    v_link,v_approved)
+  on conflict (id) do update set pool_id=excluded.pool_id,item_name=excluded.item_name,item_type=excluded.item_type,rarity=excluded.rarity,
+    generator_biomes=excluded.generator_biomes,difficulty_min=excluded.difficulty_min,difficulty_max=excluded.difficulty_max,
+    loot_weight=excluded.loot_weight,tower_base_only=excluded.tower_base_only,is_stackable=excluded.is_stackable,
+    min_quantity=excluded.min_quantity,max_quantity=excluded.max_quantity,notes=excluded.notes,is_active=excluded.is_active,
+    catalog_item_id=excluded.catalog_item_id,ascendant_approved=excluded.ascendant_approved
+  where (to_jsonb(loot_items)-array['updated_at','created_at']) is distinct from (to_jsonb(excluded)-array['updated_at','created_at']);
+end
+$$;
+revoke execute on function public.write_item_workbook_loot(jsonb,uuid,uuid,jsonb) from public,anon,authenticated;
+
+create or replace function public.apply_item_workbook(
+  p_session_token text, p_fingerprint text, p_changes jsonb, p_filename text, p_original text,
+  p_kind text default 'import', p_validate boolean default false
+)
+returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+declare
+  v_dm public.profiles;
+  v_before jsonb; v_after jsonb; v_row jsonb; v_patch jsonb; v_result jsonb;
+  v_catalog_id uuid; v_loot uuid; v_item public.item_catalog; v_catalog_before public.item_catalog;
+  v_recipe jsonb; v_recipe_key text; v_old_key text; v_scale text; v_summary jsonb; v_version uuid;
+  v_file bytea; v_label text; v_action text;
+begin
+  v_dm := public.require_dm_profile(p_session_token);
+  if p_kind is null or p_kind not in ('import','configuration','export') or jsonb_typeof(p_changes) is distinct from 'array'
+    or jsonb_array_length(p_changes)>2500 or (p_kind='export' and p_changes<>'[]'::jsonb)
+    or length(coalesce(p_filename,''))>160 or length(coalesce(p_original,''))>1200000 then raise exception 'Invalid or oversized workbook request.'; end if;
+  if p_kind='import' and not p_validate then
+    v_file := decode(coalesce(p_original,''),'base64');
+    if octet_length(v_file) not between 4 and 900000 or substring(v_file for 4)<>decode('504b0304','hex') then
+      raise exception 'The original .xlsx file is required.';
+    end if;
+  elsif p_original is not null then raise exception 'Unexpected workbook data.'; end if;
+  lock table public.item_catalog,public.loot_items,public.material_conversion_recipes,public.dragon_scale_fragment_catalog in share row exclusive mode;
+  v_before := public.item_workbook_snapshot();
+  if p_fingerprint is distinct from md5(v_before::text) then raise exception 'The catalog or loot configuration changed. Review the file again.' using errcode='40001'; end if;
+  begin
+    for v_row in select value from jsonb_array_elements(p_changes) with ordinality change(value,position)
+      order by (value->'patch'->>'type' in ('material','ore')) desc nulls last,position loop
+      v_label := left(coalesce(v_row->>'name','Item'),120);
+      v_catalog_id := nullif(v_row->>'catalogId','')::uuid;
+      v_loot := nullif(v_row->>'lootId','')::uuid;
+      v_action := v_row->>'action';
+      v_patch := v_row->'patch';
+      select * into v_catalog_before from public.item_catalog where id=v_catalog_id;
+      if v_action is not null then
+        if v_action not in ('archive','remove') or v_catalog_id is null and v_loot is null then raise exception 'Invalid missing-item action.'; end if;
+        if v_action='remove' and v_catalog_id is not null then
+          if exists (select 1 from public.inventory_items i where i.item_catalog_id=v_catalog_id)
+            or exists (select 1 from public.market_products i where i.stocked_catalog_item_id=v_catalog_id or i.catalog_item_key=v_catalog_before.item_key)
+            or exists (select 1 from public.loot_items i where i.catalog_item_id=v_catalog_id or lower(i.item_name)=lower(v_catalog_before.item_name))
+            or exists (select 1 from public.material_conversion_recipes i where i.recipe_key=v_catalog_before.item_key or lower(i.item_name)=lower(v_catalog_before.item_name) or lower(i.scale_item_name)=lower(v_catalog_before.item_name))
+            or exists (select 1 from public.dragon_scale_fragment_catalog i where i.item_key=v_catalog_before.item_key or lower(i.item_name)=lower(v_catalog_before.item_name))
+            or exists (select 1 from public.daily_reward_schedule i where i.item_catalog_id=v_catalog_id)
+            or exists (select 1 from public.daily_reward_claims i where i.item_catalog_id=v_catalog_id)
+            or exists (select 1 from public.city_construction_requirements i where i.item_catalog_id=v_catalog_id)
+            or exists (select 1 from public.city_construction_contributions i where i.item_catalog_id=v_catalog_id)
+            or v_catalog_before.item_key not like 'dm:%' then raise exception 'This definition has references or belongs to the original catalog. Archive it instead.'; end if;
+          delete from public.item_catalog where id=v_catalog_id;
+        elsif v_catalog_id is not null then
+          if v_catalog_before.is_active then
+            perform public.save_item_catalog_definition(p_session_token,v_catalog_id,null,jsonb_build_object('active',false,'expectedRevision',v_catalog_before.revision));
+          end if;
+          update public.loot_items set is_active=false where is_active and (catalog_item_id=v_catalog_id
+            or (catalog_item_id is null and lower(item_name)=lower(v_catalog_before.item_name)));
+        elsif v_loot is not null then
+          update public.loot_items set is_active=false where id=v_loot and is_active;
+        end if;
+        continue;
+      end if;
+      if v_patch is not null then
+        if v_catalog_id is null and exists(select 1 from public.item_catalog where lower(item_name)=lower(v_patch->>'name')) then
+          raise exception 'A definition already uses this name. Use its Catalog ID.';
+        end if;
+        v_result := public.save_item_catalog_definition(p_session_token,v_catalog_id,null,v_patch);
+        v_catalog_id := (v_result->>'id')::uuid;
+      end if;
+      select * into v_item from public.item_catalog where id=v_catalog_id;
+      if v_row ? 'loot' then perform public.write_item_workbook_loot(v_row->'loot',v_loot,v_catalog_id,v_before); end if;
+      if v_item.id is not null and not v_item.is_active then
+        update public.loot_items set is_active=false where is_active and (catalog_item_id=v_item.id
+          or (catalog_item_id is null and lower(item_name)=lower(v_item.item_name)));
+      end if;
+      v_recipe := v_row->'conversion';
+      if v_item.id is not null and (v_recipe is not null or v_catalog_before.item_name is distinct from v_item.item_name and v_catalog_before.id is not null) then
+        v_old_key := public.catalog_key_for_name(coalesce(v_catalog_before.item_name,v_item.item_name));
+        v_recipe_key := public.catalog_key_for_name(v_item.item_name);
+        if v_recipe is null then
+          select value - 'name' into v_recipe from jsonb_array_elements(v_before->'conversions') value where lower(value->>'name')=lower(v_catalog_before.item_name);
+        end if;
+        if v_recipe is not null then
+          if coalesce((v_recipe->>'convertible')::boolean,false) then
+            v_scale := v_recipe->>'convertScaleItem';
+            if not exists(select 1 from public.item_catalog where lower(item_name)=lower(v_scale) and item_type in ('ore','material')) then
+              raise exception 'Choose an existing scale or material for the conversion.';
+            end if;
+            perform public.upsert_material_conversion_recipe(v_recipe_key,v_item.item_name,v_item.item_type,v_item.rarity::text,
+              coalesce(nullif(v_item.material,''),regexp_replace(v_scale,' Scale$','','i')),v_scale,(v_recipe->>'convertScaleNumber')::numeric,100);
+          else update public.material_conversion_recipes set is_active=false where recipe_key=v_recipe_key and is_active;
+          end if;
+          if coalesce((v_recipe->>'dragonFragment')::boolean,false) then
+            perform public.upsert_dragon_scale_fragment(v_item.item_name,v_item.item_type,v_item.rarity::text,100);
+          else update public.dragon_scale_fragment_catalog set is_active=false where item_key=v_recipe_key and is_active;
+          end if;
+          if v_old_key<>v_recipe_key then
+            update public.material_conversion_recipes set is_active=false where recipe_key=v_old_key and is_active;
+            update public.dragon_scale_fragment_catalog set is_active=false where item_key=v_old_key and is_active;
+          end if;
+        end if;
+      end if;
+    end loop;
+    if (select count(*) from public.loot_items)>999 then raise exception 'The Excel layout supports 999 configured loot entries.'; end if;
+    if p_validate then raise sqlstate 'ZX001'; end if;
+  exception when sqlstate 'ZX001' then
+    return jsonb_build_object('valid',true);
+  when others then
+    raise exception '%: %', coalesce(v_label,'Workbook'), SQLERRM using errcode=SQLSTATE;
+  end;
+  v_after := public.item_workbook_snapshot();
+  v_summary := jsonb_build_object('entries',jsonb_array_length(p_changes),'catalog',jsonb_array_length(v_after->'catalog'),
+    'loot',jsonb_array_length(v_after->'loot'),'changed',v_before<>v_after,
+    'new',(select count(*) from jsonb_array_elements(p_changes) item where item->>'kind'='new'),
+    'retired',(select count(*) from jsonb_array_elements(p_changes) item where item ? 'action'));
+  insert into public.item_workbook_versions(kind,approved_by,approver_name,filename,original_file,before_state,approved_state,summary)
+  values(p_kind,v_dm.id,v_dm.display_name,coalesce(p_filename,'Item workbook.xlsx'),v_file,v_before,v_after,v_summary)
+  returning id into v_version;
+  return jsonb_build_object('id',v_version,'summary',v_summary);
+end
+$$;
+revoke execute on function public.get_item_workbook_state(text,uuid,text) from public,anon,authenticated;
+revoke execute on function public.apply_item_workbook(text,text,jsonb,text,text,text,boolean) from public,anon,authenticated;
+grant execute on function public.get_item_workbook_state(text,uuid,text) to anon,authenticated;
+grant execute on function public.apply_item_workbook(text,text,jsonb,text,text,text,boolean) to anon,authenticated;
+
+create or replace function public.sync_catalog_workbook_loot()
+returns trigger language plpgsql set search_path=public,pg_temp as $$
+begin
+  if row(new.item_name,new.item_type,new.rarity,new.is_active,new.is_stackable,new.quantity_step)
+    is not distinct from row(old.item_name,old.item_type,old.rarity,old.is_active,old.is_stackable,old.quantity_step) then return new; end if;
+  if new.item_name is distinct from old.item_name and exists(select 1 from public.loot_items where catalog_item_id=new.id)
+    and exists(select 1 from public.loot_items where catalog_item_id is distinct from new.id and lower(item_name)=lower(new.item_name)) then
+    raise exception 'Another loot entry already uses that name.';
+  end if;
+  update public.loot_items set item_name=new.item_name,item_type=new.item_type,rarity=new.rarity,is_stackable=new.is_stackable,
+    is_active=is_active and new.is_active and (new.rarity::text<>'Ascendant' or (old.rarity=new.rarity and ascendant_approved))
+      and mod(min_quantity,new.quantity_step)=0 and mod(max_quantity,new.quantity_step)=0
+      and ((new.is_stackable and new.item_type not in ('pet','storage','book','spell book')) or (min_quantity=1 and max_quantity=1)),
+    ascendant_approved=ascendant_approved and old.rarity=new.rarity
+  where catalog_item_id=new.id;
+  if old.is_active and not new.is_active then
+    update public.loot_items set is_active=false
+    where catalog_item_id is null and is_active and lower(item_name)=lower(old.item_name);
+  end if;
+  return new;
+end
+$$;
+revoke execute on function public.sync_catalog_workbook_loot() from public,anon,authenticated;
+drop trigger if exists sync_catalog_workbook_loot_trigger on public.item_catalog;
+create trigger sync_catalog_workbook_loot_trigger after update of item_name,item_type,rarity,is_active,is_stackable,quantity_step
+on public.item_catalog for each row execute function public.sync_catalog_workbook_loot();
 
 -- AVAILABILITY_AND_SESSIONS_BEGIN
 -- This installation hosts one campaign. The explicit roster is independent of character count.

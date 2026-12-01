@@ -93,10 +93,10 @@ const BattleToken = memo(function BattleToken({
       </span>
       <span className="grid w-full gap-1.5">
         <span className="h-2.5 w-full overflow-hidden rounded-full border border-black/20 bg-black/50 shadow-inner">
-          <span className="block h-full rounded-full bg-gradient-to-r from-[#b9332e] to-[#ff9c8e]" style={{ width: `${percent(token.currentHp, character?.maxHp ?? 1)}%` }} />
+          <span className="block h-full rounded-full bg-gradient-to-r from-[#b9332e] to-[#ff9c8e]" style={{ width: `${percent(token.currentHp, character?.effectiveStats?.health ?? character?.maxHp ?? 1)}%` }} />
         </span>
         <span className="h-2.5 w-full overflow-hidden rounded-full border border-black/20 bg-black/50 shadow-inner">
-          <span className="block h-full rounded-full bg-gradient-to-r from-[#336cbb] to-[#9ed1ff]" style={{ width: `${percent(token.currentMana, character?.maxMana ?? 1)}%` }} />
+          <span className="block h-full rounded-full bg-gradient-to-r from-[#336cbb] to-[#9ed1ff]" style={{ width: `${percent(token.currentMana, character?.effectiveStats?.mana ?? character?.maxMana ?? 1)}%` }} />
         </span>
       </span>
     </button>

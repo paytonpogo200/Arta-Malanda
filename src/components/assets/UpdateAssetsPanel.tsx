@@ -11,16 +11,16 @@ import { normalizeUpdateAssetsPayload, type UpdateAssetsPayload } from '@/featur
 import { ITEM_TYPES } from '@/features/inventory/data';
 import { SPELL_SCHOOLS, SPELL_TYPES } from '@/features/spells/data';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
-import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type BestiaryEntity, type ClassTemplate, type ItemCatalogEntry, type ItemRarity, type LootItem, type MarketProduct, type Spell } from '@/lib/types';
-import { rarityOptions } from '@/lib/utils/rarity';
+import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type BestiaryEntity, type ClassTemplate, type ItemCatalogEntry, type ItemRarity, type MarketProduct, type Spell } from '@/lib/types';
+import { legacyRarityOptions, rarityOptions } from '@/lib/utils/rarity';
+import { ItemCatalogPanel } from './ItemCatalogPanel';
+import { ItemWorkbookPanel } from './ItemWorkbookPanel';
 import { spellManaText } from '@/lib/utils/spells';
 
 type EditorTarget =
   | { kind: 'class'; value: ClassTemplate }
   | { kind: 'product'; value: MarketProduct }
-  | { kind: 'item'; value: ItemCatalogEntry }
   | { kind: 'spell'; value: Spell }
-  | { kind: 'loot'; value: LootItem }
   | { kind: 'bestiary'; value: BestiaryEntity };
 
 const EMPTY_ASSETS: UpdateAssetsPayload = {
@@ -37,18 +37,14 @@ const EMPTY_ASSETS: UpdateAssetsPayload = {
 function endpointFor(target: EditorTarget) {
   if (target.kind === 'class') return `/api/assets/classes/${target.value.id}`;
   if (target.kind === 'product') return `/api/cities/products/${target.value.id}`;
-  if (target.kind === 'item') return `/api/assets/items/${target.value.id}`;
   if (target.kind === 'spell') return `/api/assets/spells/${target.value.id}`;
-  if (target.kind === 'loot') return `/api/assets/loot/${target.value.id}`;
   return `/api/bestiary/entities/${target.value.id}`;
 }
 
 function titleFor(target: EditorTarget) {
   if (target.kind === 'class') return `Edit ${target.value.name}`;
   if (target.kind === 'product') return `Edit ${target.value.name}`;
-  if (target.kind === 'item') return `Edit ${target.value.name}`;
   if (target.kind === 'spell') return `Edit ${target.value.name}`;
-  if (target.kind === 'loot') return `Edit ${target.value.name}`;
   return `Edit ${target.value.name}`;
 }
 
@@ -57,12 +53,22 @@ function parsePassives(text: string) {
 }
 
 export function UpdateAssetsPanel() {
+  const [view,setView] = useState<'other'|'catalog'|'workbook'>('other');
   const [assets, setAssets] = useState<UpdateAssetsPayload>(EMPTY_ASSETS);
   const [target, setTarget] = useState<EditorTarget | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+
+  function updateCatalog(item: ItemCatalogEntry) {
+    setAssets(current => ({
+      ...current,
+      itemCatalog: current.itemCatalog.some(entry => entry.id === item.id)
+        ? current.itemCatalog.map(entry => entry.id === item.id ? item : entry)
+        : [...current.itemCatalog,item]
+    }));
+  }
 
   const loadAssets = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -92,12 +98,6 @@ export function UpdateAssetsPanel() {
     }));
   }, [assets.cities, assets.vendors]);
 
-  const lootByPool = useMemo(() => {
-    return assets.lootPools.map((pool) => ({
-      pool,
-      items: assets.lootItems.filter((item) => item.poolId === pool.id)
-    }));
-  }, [assets.lootItems, assets.lootPools]);
 
   const bestiaryCategoryOptions = useMemo(() => {
     return Array.from(new Set(assets.bestiary.map((entity) => entity.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
@@ -110,13 +110,6 @@ export function UpdateAssetsPanel() {
         ...next.value,
         passivesText: next.value.passives.join('\n'),
         applyToCharacters: false
-      });
-      return;
-    }
-    if (next.kind === 'loot') {
-      setDraft({
-        ...next.value,
-        biomesText: next.value.biomes.join(', ')
       });
       return;
     }
@@ -169,6 +162,10 @@ export function UpdateAssetsPanel() {
             <RefreshCw size={17} />
           </Button>
         </div>
+        <nav className="mt-3 flex flex-wrap gap-2" aria-label="Asset views">
+          {([['other','Other assets'],['catalog','Item Catalog'],['workbook','Spreadsheet Management']] as const).map(([key,label])=><Button
+            key={key} type="button" variant={view===key?'secondary':'ghost'} aria-pressed={view===key} onClick={()=>setView(key)}>{label}</Button>)}
+        </nav>
         {error && <div className="mt-4 rounded-2xl border border-[var(--red)]/40 bg-[var(--red)]/10 p-3 text-sm text-[var(--red)]">{error}</div>}
       </Card>
 
@@ -176,7 +173,8 @@ export function UpdateAssetsPanel() {
         <Card>
           <div className="grid h-40 place-items-center text-[var(--muted)]"><Loader2 className="animate-spin" /></div>
         </Card>
-      ) : (
+      ) : view==='workbook' ? <ItemWorkbookPanel onApplied={()=>void loadAssets(false)} /> :
+      view==='catalog' ? <ItemCatalogPanel items={assets.itemCatalog} classes={assets.classes} spells={assets.spells} onSaved={updateCatalog} /> : (
         <>
           <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Classes</h3></div>
@@ -219,34 +217,6 @@ export function UpdateAssetsPanel() {
             </div>
           </Card>
 
-          <Card>
-            <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Global Item Catalog</h3></div>
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {assets.itemCatalog.map((item) => (
-                <AssetButton
-                  key={item.id}
-                  title={item.name}
-                  subtitle={`${item.rarity} · ${item.type} · step ${item.quantityStep}`}
-                  onClick={() => openEditor({ kind: 'item', value: item })}
-                />
-              ))}
-              {!assets.itemCatalog.length && <p className="text-sm text-[var(--muted)]">No catalog items loaded.</p>}
-            </div>
-          </Card>
-
-          <Card>
-            <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Loot Generator Items</h3></div>
-            <div className="grid gap-3">
-              {lootByPool.map(({ pool, items }) => (
-                <details key={pool.id} className="rounded-2xl border border-[var(--line)] bg-black/15">
-                  <summary className="cursor-pointer list-none p-3 font-black">{pool.name}</summary>
-                  <div className="grid gap-2 border-t border-[var(--line)] p-3 sm:grid-cols-2 lg:grid-cols-3">
-                    {items.map((item) => <AssetButton key={item.id} title={item.name} subtitle={`${item.rarity} · ${item.type} · ${item.minQuantity}-${item.maxQuantity}`} onClick={() => openEditor({ kind: 'loot', value: item })} />)}
-                  </div>
-                </details>
-              ))}
-            </div>
-          </Card>
 
           <Card>
             <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Bestiary</h3></div>
@@ -323,33 +293,6 @@ export function UpdateAssetsPanel() {
               </>
             )}
 
-            {target.kind === 'item' && (
-              <>
-                <TextField value={String(draft.name ?? '')} onChange={(event) => updateDraft('name', event.target.value)} placeholder="Item name" />
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <SelectField value={String(draft.type ?? 'misc')} onChange={(event) => updateDraft('type', event.target.value)}>{ITEM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
-                  <SelectField value={String(draft.rarity ?? 'Common')} onChange={(event) => updateDraft('rarity', event.target.value as ItemRarity)}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
-                  <TextField value={String(draft.category ?? '')} onChange={(event) => updateDraft('category', event.target.value)} placeholder="Category" />
-                  <TextField value={String(draft.material ?? '')} onChange={(event) => updateDraft('material', event.target.value)} placeholder="Material" />
-                  <NumberInput value={Number(draft.quantityStep ?? 1)} min={0.5} step={0.5} onValueChange={(value) => updateDraft('quantityStep', value)} />
-                  <NumberInput value={Number(draft.storageCapacity ?? 0)} min={0} onValueChange={(value) => updateDraft('storageCapacity', value)} />
-                </div>
-                <TextAreaField rows={3} value={Array.isArray(draft.properties) ? draft.properties.join('\n') : String(draft.properties ?? '')} onChange={(event) => updateDraft('properties', event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))} placeholder="One property per line" />
-                <TextAreaField rows={3} value={JSON.stringify(draft.defaultModifiers ?? {}, null, 2)} onChange={(event) => {
-                  try {
-                    updateDraft('defaultModifiers', JSON.parse(event.target.value));
-                  } catch {
-                    updateDraft('defaultModifiers', draft.defaultModifiers ?? {});
-                  }
-                }} placeholder="Modifier JSON" />
-                <TextAreaField rows={3} value={String(draft.notes ?? '')} onChange={(event) => updateDraft('notes', event.target.value)} placeholder="Notes" />
-                <div className="grid gap-2 sm:grid-cols-3">
-                  <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm font-black"><input type="checkbox" checked={Boolean(draft.stackable)} onChange={(event) => updateDraft('stackable', event.target.checked)} /> Stackable</label>
-                  <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm font-black"><input type="checkbox" checked={Boolean(draft.isTwoHanded)} onChange={(event) => updateDraft('isTwoHanded', event.target.checked)} /> Two-handed</label>
-                  <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm font-black"><input type="checkbox" checked={Boolean(draft.active)} onChange={(event) => updateDraft('active', event.target.checked)} /> Visible</label>
-                </div>
-              </>
-            )}
 
             {target.kind === 'spell' && (
               <>
@@ -358,7 +301,7 @@ export function UpdateAssetsPanel() {
                   <SelectField value={String(draft.type ?? 'Utility')} onChange={(event) => updateDraft('type', event.target.value)}>{SPELL_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
                   <SelectField value={String(draft.school ?? 'arcane')} onChange={(event) => updateDraft('school', event.target.value)}>{SPELL_SCHOOLS.map((school) => <option key={school} value={school}>{school}</option>)}</SelectField>
                   <NumberInput value={Number(draft.manaCost ?? 0)} onValueChange={(value) => updateDraft('manaCost', value)} />
-                  <SelectField value={String(draft.rarity ?? 'Common')} onChange={(event) => updateDraft('rarity', event.target.value as ItemRarity)}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
+                  <SelectField value={String(draft.rarity ?? 'Common')} onChange={(event) => updateDraft('rarity', event.target.value as ItemRarity)}>{legacyRarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
                 </div>
                 <TextField value={String(draft.manaLabel ?? '')} onChange={(event) => updateDraft('manaLabel', event.target.value)} placeholder="Mana label" />
                 <TextAreaField rows={3} value={String(draft.summary ?? '')} onChange={(event) => updateDraft('summary', event.target.value)} placeholder="Summary" />
@@ -366,30 +309,6 @@ export function UpdateAssetsPanel() {
               </>
             )}
 
-            {target.kind === 'loot' && (
-              <>
-                <TextField value={String(draft.name ?? '')} onChange={(event) => updateDraft('name', event.target.value)} placeholder="Loot item" />
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <SelectField value={String(draft.type ?? 'misc')} onChange={(event) => updateDraft('type', event.target.value)}>{ITEM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
-                  <SelectField value={String(draft.rarity ?? 'Common')} onChange={(event) => updateDraft('rarity', event.target.value as ItemRarity)}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
-                  <NumberInput value={Number(draft.minDifficulty ?? 1)} onValueChange={(value) => updateDraft('minDifficulty', value)} />
-                  <NumberInput value={Number(draft.maxDifficulty ?? 5)} onValueChange={(value) => updateDraft('maxDifficulty', value)} />
-                  <NumberInput value={Number(draft.weight ?? 1)} onValueChange={(value) => updateDraft('weight', value)} />
-                  <NumberInput value={Number(draft.minQuantity ?? 1)} onValueChange={(value) => updateDraft('minQuantity', value)} />
-                  <NumberInput value={Number(draft.maxQuantity ?? 1)} onValueChange={(value) => updateDraft('maxQuantity', value)} />
-                </div>
-                <TextField value={String(draft.biomesText ?? 'Any')} onChange={(event) => updateDraft('biomesText', event.target.value)} placeholder="Biomes, comma separated" />
-                <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm font-black">
-                  <input type="checkbox" checked={Boolean(draft.towerBaseOnly)} onChange={(event) => updateDraft('towerBaseOnly', event.target.checked)} />
-                  Tower/Base only
-                </label>
-                <label className="flex items-center gap-2 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm font-black">
-                  <input type="checkbox" checked={draft.stackable === undefined ? true : Boolean(draft.stackable)} onChange={(event) => updateDraft('stackable', event.target.checked)} />
-                  Stackable
-                </label>
-                <TextAreaField rows={3} value={String(draft.notes ?? '')} onChange={(event) => updateDraft('notes', event.target.value)} placeholder="Notes" />
-              </>
-            )}
 
             {target.kind === 'bestiary' && (
               <>

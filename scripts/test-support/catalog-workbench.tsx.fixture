@@ -1,0 +1,25 @@
+'use client';
+
+import { useState } from 'react';
+import { UpdateAssetsPanel } from '@/components/assets/UpdateAssetsPanel';
+import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
+import { normalizeUpdateAssetsPayload } from '@/features/assets/data';
+import { rarityClass } from '@/lib/utils/rarity';
+import type { ItemCatalogEntry } from '@/lib/types';
+
+export default function CatalogWorkbench() {
+  const [item,setItem] = useState<ItemCatalogEntry | null>(null);
+  async function inspect() {
+    const assets = normalizeUpdateAssetsPayload(await fetch('/api/assets', { cache: 'no-store' }).then(r => r.json()));
+    setItem(assets.itemCatalog.find(entry => entry.name === 'Crimson Wayfarer') ?? null);
+  }
+  return <main className="mx-auto max-w-6xl p-4">
+    <UpdateAssetsPanel />
+    <div className="mt-4 border-t border-[var(--line)] pt-4"><button type="button" onClick={() => void inspect()}>Inspect as Ranger</button>
+      {item && <div className={`${rarityClass(item.rarity)} mt-2 rounded-lg border p-3`}>
+        <h2 className="item-rarity-name">Ranger equipment inspection</h2>
+        <EquipmentEffectList flat={item.defaultModifiers} effects={item.effects} character={{classKey:'ranger',className:'Ranger'}} equipped />
+      </div>}
+    </div>
+  </main>;
+}

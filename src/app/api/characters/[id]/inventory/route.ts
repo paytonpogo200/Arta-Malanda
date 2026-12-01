@@ -35,7 +35,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const supabase = createAuthDatabaseClient();
     if (!supabase) return NextResponse.json({ error: 'The campaign database is not connected yet.' }, { status: 503 });
 
-    const { data, error } = body.type === 'book' && body.bookData ? await supabase.rpc('create_inventory_book', {
+    const { data, error } = !body.catalogItemId && body.type === 'book' && body.bookData ? await supabase.rpc('create_inventory_book', {
       p_session_token: token, p_location: { characterId: id,parentItemId: body.parentItemId || null,slotIndex: Number(body.slotIndex ?? 0) },
       p_name: String(body.name ?? ''),p_rarity: String(body.rarity ?? 'Common'),p_book_data: body.bookData
     }) : await supabase.rpc('add_character_inventory_item', {
@@ -58,7 +58,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
       p_potion_property: body.potionProperty ? String(body.potionProperty) : null,
       p_potion_quality: body.potionQuality ? String(body.potionQuality) : null,
       p_item_description: body.itemDescription ? String(body.itemDescription) : null,
-      p_is_accessory: Boolean(body.isAccessory)
+      p_is_accessory: Boolean(body.isAccessory),
+      p_catalog_item_id: body.catalogItemId || null,
+      p_independent: !body.catalogItemId
     });
 
     if (error) return NextResponse.json({ error: bookWriteError(error,body.bookData), code: error.code, details: error.details, hint: error.hint }, { status: 400 });

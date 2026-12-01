@@ -59,7 +59,7 @@ export const LoadoutPanel = memo(function LoadoutPanel({
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <p className="text-[10px] font-black uppercase tracking-wider text-[var(--muted)]">{label}</p>
-                <Icon size={15} className="text-[var(--brass)]" />
+                <Icon size={15} className="ascendant-accent text-[var(--brass)]" />
               </div>
               {item ? (
                 <button
@@ -73,9 +73,9 @@ export const LoadoutPanel = memo(function LoadoutPanel({
                   onClick={() => onOpen(item)}
                   className="relative z-10 flex w-full items-start gap-2 rounded-xl bg-black/18 p-2 text-left"
                 >
-                  <span className="text-[var(--brass)]"><ItemIcon type={item.type} size={17} /></span>
+                  <span className="ascendant-accent text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={17} /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-black leading-4">{item.displayName || item.name}</span>
+                    <span className="item-rarity-name block text-sm font-black leading-4">{item.displayName || item.name}</span>
                     {item.type === 'pet' && item.displayName && (
                       <span className="block truncate text-[10px] font-black uppercase text-[var(--muted)]">{item.name}</span>
                     )}

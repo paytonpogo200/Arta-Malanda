@@ -1,7 +1,10 @@
 import { normalizeCharacter, normalizeProfile } from '@/features/characters/data';
+import { normalizeAbilities } from '@/features/catalog/itemMetadata';
+import { normalizeEquipmentEffects, normalizeFlatModifiers } from '@/features/inventory/equipmentEffects';
 import { readBookData } from '@/features/books/content';
 import { ITEM_TYPES } from '@/features/inventory/data';
-import type { Character, City, CityConstructionProject, CityConstructionRequirement, ItemCatalogEntry, ItemRarity, ItemType, LoadoutModifiers, MarketProduct, Profile, ShopSection, ShopVendor } from '@/lib/types';
+import type { Character, City, CityConstructionProject, CityConstructionRequirement, ItemCatalogEntry, ItemRarity, ItemType, MarketProduct, Profile, ShopSection, ShopVendor } from '@/lib/types';
+import { normalizeItemRarity } from '@/lib/utils/rarity';
 
 export type CitiesPayload = {
   profiles: Profile[];
@@ -10,8 +13,6 @@ export type CitiesPayload = {
   vendors: ShopVendor[];
   constructionProjects: CityConstructionProject[];
 };
-
-const RARITIES: ItemRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical'];
 
 function numberFrom(value: unknown, fallback = 0) {
   const parsed = Number(value);
@@ -23,17 +24,9 @@ function normalizeItemType(value: unknown): ItemType {
 }
 
 function normalizeRarity(value: unknown): ItemRarity {
-  return RARITIES.includes(value as ItemRarity) ? value as ItemRarity : 'Common';
+  return normalizeItemRarity(value);
 }
 
-function normalizeModifierMap(value: unknown): LoadoutModifiers {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .map(([key, raw]) => [key, numberFrom(raw, NaN)] as const)
-      .filter((entry): entry is readonly [string, number] => Number.isFinite(entry[1]))
-  ) as LoadoutModifiers;
-}
 
 export function normalizeItemCatalogEntry(value: unknown): ItemCatalogEntry {
   const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -47,7 +40,8 @@ export function normalizeItemCatalogEntry(value: unknown): ItemCatalogEntry {
     properties: Array.isArray(source.properties) ? source.properties.map(String).filter(Boolean) : [],
     quantityStep: Math.max(0.1, numberFrom(source.quantityStep, 1)),
     stackable: source.stackable === undefined ? true : Boolean(source.stackable),
-    defaultModifiers: normalizeModifierMap(source.defaultModifiers),
+    defaultModifiers: normalizeFlatModifiers(source.defaultModifiers),
+    effects: normalizeEquipmentEffects(source.effects ?? (source.defaultModifiers as Record<string, unknown> | undefined)?.effects),
     material: String(source.material ?? ''),
     isTwoHanded: Boolean(source.isTwoHanded),
     storageCapacity: Math.max(0, numberFrom(source.storageCapacity, 0)),
@@ -184,6 +178,9 @@ export function normalizeProduct(value: unknown): MarketProduct {
     name: String(source.name ?? 'Unknown item'),
     displayName: String(source.displayName ?? source.item_display_name ?? ''),
     description: String(source.description ?? ''),
+    modifiers: normalizeFlatModifiers(source.modifiers),
+    effects: normalizeEquipmentEffects(source.effects),
+    abilities: normalizeAbilities(source.abilities),
     type: normalizeItemType(source.type),
     rarity: normalizeRarity(source.rarity),
     priceCoin: Math.max(0, numberFrom(source.priceCoin, 0)),

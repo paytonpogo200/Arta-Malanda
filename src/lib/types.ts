@@ -1,7 +1,7 @@
 export type UserRole = 'player' | 'dm';
 export type CharacterKind = 'player' | 'enemy' | 'npc' | 'tamed_beast';
 export type BattleStatus = 'active' | 'ended';
-export type ItemRarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary' | 'Mythical';
+export type ItemRarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary' | 'Ascendant' | 'Mythical';
 export type ItemType =
   | 'weapon'
   | 'armor'
@@ -89,8 +89,21 @@ export type LoadoutModifierKey =
   | 'maxMana'
   | 'max_mana';
 export type LoadoutModifiers = Partial<Record<LoadoutModifierKey, number>>;
+export type EquipmentStat = AttributeKey | 'defense' | 'magic_resist' | 'health' | 'mana';
+export type EquipmentEffect = { stat: EquipmentStat; mode: 'flat' | 'percent'; value: number; classKey?: string };
+export type EffectiveStats = Record<EquipmentStat, number>;
+export type ItemAbility = {
+  kind: 'active' | 'passive'; name: string; description: string;
+  cost?: string; charges?: number; cooldown?: string; conditions?: string;
+};
+export type ItemGrantDefaults = {
+  spellId?: string; enhancements?: AttributeKey[];
+  potionProperty?: string; potionStrength?: string; potionQuality?: string;
+};
 
 export type ItemCatalogEntry = {
+  revision?: number;
+  visualIcon?: ItemType;
   id: string;
   key: string;
   name: string;
@@ -101,6 +114,10 @@ export type ItemCatalogEntry = {
   quantityStep: number;
   stackable: boolean;
   defaultModifiers: LoadoutModifiers;
+  effects?: EquipmentEffect[];
+  abilities?: ItemAbility[];
+  legendaryWeapon?: boolean;
+  grantDefaults?: ItemGrantDefaults;
   material: string;
   isTwoHanded: boolean;
   storageCapacity: number;
@@ -152,6 +169,7 @@ export type Character = {
   giftInventoryOpen: boolean;
   spellSlots: number;
   attributes: CharacterAttributes;
+  effectiveStats?: EffectiveStats;
   classPassives: string[];
   personalPassives: string;
   tokenColor: string;
@@ -171,6 +189,15 @@ export type LoadoutSlot =
   | 'accessory-4';
 
 export type InventoryItem = {
+  effects?: EquipmentEffect[];
+  abilities?: ItemAbility[];
+  legendaryWeapon?: boolean;
+  category?: string;
+  catalogItemId?: string;
+  independent?: boolean;
+  visualIcon?: ItemType;
+  properties?: string[];
+  quantityStep?: number;
   bookData?: import('@/features/books/content').BookData | null;
   bookRevision?: number;
   id: string;
@@ -298,6 +325,9 @@ export type CityConstructionProject = {
 };
 
 export type MarketProduct = {
+  abilities?: ItemAbility[];
+  effects?: EquipmentEffect[];
+  modifiers?: LoadoutModifiers;
   bookCoverColor?: string;
   bookData?: import('@/features/books/content').BookData | null;
   bookRevision?: number;
@@ -395,6 +425,7 @@ export type LootPool = {
 };
 
 export type LootItem = {
+  rollQuantityStep?: number;
   id: string;
   poolId: string;
   name: string;
@@ -429,6 +460,7 @@ export type LootGeneratorSettings = {
 };
 
 export type LootDrop = {
+  rollQuantityStep?: number;
   id: string;
   rollNumber: number;
   itemId: string;

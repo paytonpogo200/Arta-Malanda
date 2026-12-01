@@ -1,4 +1,5 @@
 import { ATTRIBUTE_KEYS, DEFAULT_ATTRIBUTES, type Character, type CharacterAttributes, type ClassTemplate, type Profile } from '@/lib/types';
+import { normalizeEffectiveStats } from '@/features/inventory/equipmentEffects';
 
 export type CampaignProfile = Profile & {
   username?: string;
@@ -76,6 +77,7 @@ export function normalizeCharacter(value: unknown): Character {
     giftInventoryOpen: source.giftInventoryOpen === undefined ? true : Boolean(source.giftInventoryOpen),
     spellSlots: numberFrom(source.spellSlots, 0),
     attributes: normalizeAttributes(source.attributes),
+    effectiveStats: normalizeEffectiveStats(source.effectiveStats),
     classPassives: normalizeTextList(source.classPassives),
     personalPassives: String(source.personalPassives ?? ''),
     tokenColor: String(source.tokenColor ?? '#9caf79'),

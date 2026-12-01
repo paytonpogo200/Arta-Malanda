@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Compass, Dice6, FileUp, Gift, Loader2, RefreshCw } from 'lucide-react';
+import { Compass, Dice6, Gift, Loader2, RefreshCw } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -104,31 +104,6 @@ export function LootGeneratorPanel() {
     void loadExploration();
   }, [loadExploration]);
 
-  async function importWorkbook(file: File | null) {
-    if (!file) return;
-    setSaving(true);
-    setError('');
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      const response = await fetch('/api/exploration/import', { method: 'POST', body: form });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error ?? 'Loot workbook import failed.');
-      const normalized = normalizeExplorationPayload(body);
-      setPayload(normalized);
-      setBiome(normalized.settings.biomes[0] || 'Any');
-      setDifficulty(normalized.settings.difficulties[0] || 1);
-      setPoolSize(normalized.settings.poolSizes.includes('Medium Cave') ? 'Medium Cave' : normalized.settings.poolSizes[0] || 'Medium Cave');
-      setRoomType(normalized.settings.roomTypes[0] || 'Normal');
-      setLuckPotion(normalized.settings.luckPotionOptions.includes('None') ? 'None' : normalized.settings.luckPotionOptions[0] || 'None');
-      setRollPayload(null);
-      setAwardDrafts({});
-    } catch (importError) {
-      setError(importError instanceof Error ? importError.message : 'Loot workbook import failed.');
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function generateLoot() {
     setSaving(true);
@@ -143,7 +118,7 @@ export function LootGeneratorPanel() {
       if (!response.ok) throw new Error(body.error ?? 'Loot could not be generated.');
       const normalized = normalizeLootRollPayload(body);
       setRollPayload(normalized);
-      setAwardDrafts(Object.fromEntries(normalized.drops.map((drop) => [drop.id, { characterId: defaultCharacterId, quantity: Math.max(1, Math.min(drop.remaining, drop.quantity)) }])));
+      setAwardDrafts(Object.fromEntries(normalized.drops.map((drop) => [drop.id, { characterId: defaultCharacterId, quantity: drop.remaining }])));
     } catch (generateError) {
       setError(generateError instanceof Error ? generateError.message : 'Loot could not be generated.');
     } finally {
@@ -155,7 +130,8 @@ export function LootGeneratorPanel() {
     const drop = rollPayload?.drops.find((entry) => entry.id === dropId);
     const draft = awardDrafts[dropId];
     if (!drop || !draft?.characterId || drop.remaining <= 0) return;
-    const quantity = Math.max(1, Math.min(draft.quantity, drop.remaining));
+    const step=drop.rollQuantityStep??1;
+    const quantity = Math.max(step, Math.min(draft.quantity, drop.remaining));
     setSaving(true);
     setError('');
     try {
@@ -172,7 +148,7 @@ export function LootGeneratorPanel() {
       } : current);
       setAwardDrafts((current) => ({
         ...current,
-        [dropId]: { ...draft, quantity: Math.max(1, Math.min(drop.remaining - quantity, quantity)) }
+        [dropId]: { ...draft, quantity: Math.max(step, Math.min(drop.remaining - quantity, quantity)) }
       }));
       await loadExploration(false);
     } catch (awardError) {
@@ -200,25 +176,14 @@ export function LootGeneratorPanel() {
       </Card>
 
       <Card>
-        <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Loot Workbook</h3></div>
-        <label className="grid cursor-pointer gap-2 rounded-2xl border border-dashed border-[var(--line)] bg-black/15 p-4 text-center transition hover:border-[var(--brass)]">
-          <FileUp className="mx-auto text-[var(--brass)]" size={22} />
-          <span className="text-sm font-black">Upload Loot Drops workbook</span>
-          <input
-            type="file"
-            accept=".xlsx,.xlsm,.xls"
-            className="sr-only"
-            disabled={saving}
-            onChange={(event) => void importWorkbook(event.target.files?.[0] ?? null)}
-          />
-        </label>
+        <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Generator Settings</h3></div>
         <div className="mt-3 grid gap-2 rounded-2xl border border-[var(--line)] bg-black/10 p-3 text-xs font-bold text-[var(--muted)] sm:grid-cols-3">
           <span>Items: <b className="text-[var(--paper)]">{payload.items.length}</b></span>
           <span>Biomes: <b className="text-[var(--paper)]">{payload.settings.biomes.length}</b></span>
           <span>Pool sizes: <b className="text-[var(--paper)]">{payload.settings.poolSizes.length}</b></span>
         </div>
         <details className="mt-3 rounded-2xl border border-[var(--line)] bg-black/10 p-3 text-xs text-[var(--muted)]">
-          <summary className="cursor-pointer font-black uppercase tracking-wide text-[var(--brass)]">Import diagnostics</summary>
+          <summary className="cursor-pointer font-black uppercase tracking-wide text-[var(--brass)]">Generator rules</summary>
           <div className="mt-3 grid gap-3">
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <span>Room types: <b className="text-[var(--paper)]">{payload.settings.roomTypes.join(', ') || 'None'}</b></span>
@@ -322,7 +287,8 @@ export function LootGeneratorPanel() {
           </div>
           <div className="grid gap-3">
             {rollPayload.drops.map((drop) => {
-              const draft = awardDrafts[drop.id] ?? { characterId: defaultCharacterId, quantity: Math.max(1, drop.remaining) };
+              const step=drop.rollQuantityStep??1;
+              const draft = awardDrafts[drop.id] ?? { characterId: defaultCharacterId, quantity: Math.max(step, drop.remaining) };
               const selectedCharacter = payload.characters.find((character) => character.id === draft.characterId);
               const selectedInventoryFull = drop.type !== 'currency' && characterInventoryFull(draft.characterId, payload);
               return (
@@ -343,7 +309,7 @@ export function LootGeneratorPanel() {
                           </option>
                         ))}
                       </SelectField>
-                      <NumberInput min={1} max={drop.remaining} value={Math.max(1, Math.min(draft.quantity, drop.remaining))} onValueChange={(quantity) => setAwardDrafts((current) => ({ ...current, [drop.id]: { ...draft, quantity } }))} />
+                       <NumberInput min={step} step={step} max={drop.remaining} value={Math.max(step, Math.min(draft.quantity, drop.remaining))} onValueChange={(quantity) => setAwardDrafts((current) => ({ ...current, [drop.id]: { ...draft, quantity } }))} />
                       <Button variant="teal" disabled={!draft.characterId || saving || selectedInventoryFull} onClick={() => void giveDrop(drop.id)}><Gift className="mr-2 inline" size={15} /> Give</Button>
                       {selectedInventoryFull && (
                         <p className="sm:col-span-3 rounded-xl border border-[var(--red)]/35 bg-[var(--red)]/10 p-2 text-xs font-black text-[var(--red)]">

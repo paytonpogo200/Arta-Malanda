@@ -31,3 +31,13 @@ Calendar selection, recurring availability, DM date blocks, scheduling, and RSVP
 ## Books
 
 See [book formatting and preservation](docs/book-formatting.md) for the shared rich-text editor, cover colors, pagination, backward-compatible storage, installation, and safe-copy tests.
+
+## Item Catalog
+
+See [Item Catalog Phase 2](docs/item-catalog-phase-2.md) for linked and one-off items, Ascendant, seed safeguards, and release checks.
+
+See [Phase 3 equipment effects](docs/equipment-effects-phase-3.md) for modifier rules, DM editing, and staged verification.
+
+See [Phases 4 and 5: guided item creation](docs/item-creator-phases-4-5.md) for the wizard, read-only equipment testing, persistence, and the release gate.
+
+See [Phase 6: workbook operation and release](docs/item-workbook-phase-6.md) for import, export, recovery, and the staged database checklist.

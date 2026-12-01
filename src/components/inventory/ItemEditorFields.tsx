@@ -6,6 +6,8 @@ import { bookContentFromPages, bookPagesText, pagesFromBookContent, resolveBook,
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { ITEM_TYPES } from '@/features/inventory/data';
+import { EquipmentEffectsEditor } from '@/components/inventory/EquipmentEffects';
+import { equipmentModifierDocument, supportsEquipmentEffects } from '@/features/inventory/equipmentEffects';
 import {
   EDITABLE_MODIFIER_FIELDS,
   canManuallyEnchant,
@@ -13,8 +15,8 @@ import {
   cleanModifiers,
   modifierEntries
 } from '@/features/inventory/itemDetails';
-import { rarityOptions } from '@/lib/utils/rarity';
-import type { InventoryItem, ItemRarity, ItemType, LoadoutModifierKey, LoadoutModifiers, Spell } from '@/lib/types';
+import { hasLegendaryWeaponEligibility, rarityOptions } from '@/lib/utils/rarity';
+import type { ClassTemplate, EquipmentEffect, InventoryItem, ItemRarity, ItemType, LoadoutModifierKey, LoadoutModifiers, Spell } from '@/lib/types';
 
 const BookEditor = dynamic(() => import('@/components/books/BookEditor').then((module) => module.BookEditor), { ssr: false });
 
@@ -34,6 +36,7 @@ export type ItemDraft = {
   isTwoHanded: boolean;
   isAccessory: boolean;
   modifiers: LoadoutModifiers;
+  effects?: EquipmentEffect[];
   potionStrength: string;
   potionProperty: string;
   potionQuality: string;
@@ -58,9 +61,9 @@ export const EMPTY_ITEM_DRAFT: ItemDraft = {
   potionQuality: ''
 };
 
-const POTION_STRENGTHS = ['Lesser', 'Greater', 'Greatest'];
-const POTION_QUALITIES = ['Shoddy', 'Basic', 'Fine', 'Strong', 'Enriched'];
-const POTION_PROPERTIES = [
+export const POTION_STRENGTHS = ['Lesser', 'Greater', 'Greatest'];
+export const POTION_QUALITIES = ['Shoddy', 'Basic', 'Fine', 'Strong', 'Enriched'];
+export const POTION_PROPERTIES = [
   { key: 'Healing', label: 'Healing' },
   { key: 'Speed', label: 'Swiftness' },
   { key: 'Agility', label: 'Agility' },
@@ -126,6 +129,7 @@ export function draftFromInventoryItem(item: InventoryItem): ItemDraft {
     isTwoHanded: item.isTwoHanded,
     isAccessory: item.isAccessory,
     modifiers: cleanModifiers(item.modifiers),
+    effects: item.effects ?? [],
     potionStrength: item.potionStrength ?? '',
     potionProperty: item.potionProperty ?? '',
     potionQuality: item.potionQuality ?? ''
@@ -145,7 +149,7 @@ export function itemDraftPayload(draft: ItemDraft) {
     enhancementCount: draft.enhancementCount,
     isTwoHanded: draft.isTwoHanded,
     isAccessory: draft.isAccessory,
-    modifiers: cleanModifiers(draft.modifiers),
+    modifiers: equipmentModifierDocument(cleanModifiers(draft.modifiers), draft.effects),
     itemDescription: draft.type === 'book' ? draft.itemDescription : draft.itemDescription.trim(),
     ...(draft.type === 'book' ? { bookData: resolveBook(draft.bookData,pagesFromBookContent(draft.itemDescription)), expectedBookRevision: draft.bookRevision ?? 0 } : {}),
     potionStrength: draft.potionStrength,
@@ -157,6 +161,7 @@ export function itemDraftPayload(draft: ItemDraft) {
 export function ItemEditorFields({
   draft,
   spells,
+  classes = [],
   quantityStep,
   enhanceOpen,
   enhanceStat,
@@ -166,6 +171,7 @@ export function ItemEditorFields({
 }: {
   draft: ItemDraft;
   spells: Spell[];
+  classes?: ClassTemplate[];
   quantityStep: number;
   enhanceOpen: boolean;
   enhanceStat: LoadoutModifierKey;
@@ -179,7 +185,7 @@ export function ItemEditorFields({
   const enchantable = canManuallyEnchant(draft) || Boolean(draft.enchantment.trim());
   const enhanceable = canManuallyEnhance(draft);
   const accessoryModifiers = itemSupportsAccessoryModifiers(draft);
-  const legendaryWeapon = draft.type === 'weapon' && draft.rarity === 'Legendary';
+  const legendaryWeapon = hasLegendaryWeaponEligibility(draft.type, draft.rarity);
   const hasCurrentCustomSpell = Boolean(draft.enchantment.trim()) && !sortedSpells.some((spell) => spell.name === draft.enchantment);
 
   function updateDraftModifier(key: LoadoutModifierKey, value: number) {
@@ -220,14 +226,20 @@ export function ItemEditorFields({
         placeholder="Inspection description"
       />}
       <div className="grid gap-2 sm:grid-cols-3">
-        <SelectField value={draft.type} onChange={(event) => onDraftChange({ ...draft, type: event.target.value as ItemType })}>{ITEM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
+        <SelectField value={draft.type} onChange={(event) => {
+          const type = event.target.value as ItemType;
+          onDraftChange({ ...draft, type, effects: supportsEquipmentEffects(type, draft.isAccessory) ? draft.effects : [] });
+        }}>{ITEM_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
         <SelectField value={draft.rarity} onChange={(event) => onDraftChange({ ...draft, rarity: event.target.value as ItemRarity })}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
         <NumberInput min={quantityStep} step={quantityStep} value={draft.quantity} onValueChange={(quantity) => onDraftChange({ ...draft, quantity })} />
       </div>
       {draft.type === 'storage' && <NumberInput aria-label="Storage capacity" min={1} value={draft.storageCapacity || 6} onValueChange={(storageCapacity) => onDraftChange({ ...draft, storageCapacity })} />}
 
       <label className="flex min-h-12 items-center gap-2 rounded-xl border border-[var(--line)] bg-black/15 px-3 text-sm font-black">
-        <input type="checkbox" checked={draft.isAccessory} onChange={(event) => onDraftChange({ ...draft, isAccessory: event.target.checked })} />
+        <input type="checkbox" checked={draft.isAccessory} onChange={(event) => onDraftChange({
+          ...draft, isAccessory: event.target.checked,
+          effects: supportsEquipmentEffects(draft.type, event.target.checked) ? draft.effects : []
+        })} />
         Mark as accessory
       </label>
 
@@ -299,6 +311,7 @@ export function ItemEditorFields({
         </label>
       )}
 
+      {supportsEquipmentEffects(draft.type, draft.isAccessory) && <EquipmentEffectsEditor effects={draft.effects ?? []} classes={classes} onChange={(effects) => onDraftChange({ ...draft, effects })} />}
       {showForgeDetails && (
         <div className="grid gap-2 rounded-2xl border border-[var(--line)] bg-black/10 p-3">
           <p className="eyebrow">Arcane forge</p>

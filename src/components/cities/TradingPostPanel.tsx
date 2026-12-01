@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, Clock3, Coins, Handshake, History, Inbox, Loader2, PackagePlus, Search, Send, ShieldCheck, Store, X } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
+import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
+import { ItemAbilityList } from '@/components/inventory/ItemInspection';
 import { Button } from '@/components/ui/Button';
 import { Card, SoftCard } from '@/components/ui/Card';
 import { TextAreaField, TextField } from '@/components/ui/Field';
@@ -71,17 +73,18 @@ function ItemTile({ item, quantity, selected = false, onClick, footer }: {
   const content = (
     <>
       <div className="flex items-start gap-3">
-        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/15 bg-black/20 text-[var(--brass)]">
+        <span className="ascendant-accent grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/15 bg-black/20 text-[var(--brass)]">
           <ItemIcon type={item.type} size={21} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block break-words font-black leading-tight">{itemTitle(item)}</span>
-          <span className="mt-1 block text-[11px] font-bold uppercase tracking-wide text-[var(--muted)]">{item.rarity} {item.type}</span>
+          <span className="item-rarity-name block break-words font-black leading-tight">{itemTitle(item)}</span>
+          <span className="item-rarity-label mt-1 block text-[11px] font-bold uppercase tracking-wide text-[var(--muted)]">{item.rarity} {item.type}</span>
         </span>
         <span className="rounded-lg border border-white/10 bg-black/25 px-2 py-1 text-xs font-black">x{formatQuantity(quantity)}</span>
       </div>
       {'itemDescription' in item && item.itemDescription && <p className="mt-3 line-clamp-2 text-xs leading-5 text-[var(--muted)]">{item.itemDescription}</p>}
       {'description' in item && item.description && <p className="mt-3 line-clamp-2 text-xs leading-5 text-[var(--muted)]">{item.description}</p>}
+      {!onClick && <><EquipmentEffectList flat={item.modifiers} effects={item.effects} /><ItemAbilityList abilities={item.abilities} /></>}
       {footer && <div className="mt-3">{footer}</div>}
     </>
   );

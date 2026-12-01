@@ -9,7 +9,7 @@ import { Modal } from '@/components/ui/Modal';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { normalizeInventoryItem } from '@/features/inventory/data';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
-import { rarityClass } from '@/lib/utils/rarity';
+import { normalizeItemRarity, rarityClass } from '@/lib/utils/rarity';
 import type { InventoryItem, ItemRarity, ItemType } from '@/lib/types';
 
 type ConversionRecipe = {
@@ -56,7 +56,6 @@ const EMPTY_STATE: ConversionState = {
 };
 
 const VALID_ITEM_TYPES: ItemType[] = ['weapon', 'armor', 'shield', 'pet', 'accessory', 'storage', 'material', 'catalyst', 'rune', 'ore', 'potion', 'food', 'plant', 'fabric', 'tool', 'book', 'quest', 'spell book', 'currency', 'misc'];
-const VALID_RARITIES: ItemRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical'];
 
 function numberFrom(value: unknown, fallback = 0) {
   const parsed = Number(value);
@@ -68,7 +67,7 @@ function normalizeItemType(value: unknown): ItemType {
 }
 
 function normalizeRarity(value: unknown): ItemRarity {
-  return VALID_RARITIES.includes(value as ItemRarity) ? value as ItemRarity : 'Common';
+  return normalizeItemRarity(value);
 }
 
 function normalizeRecipe(value: unknown): ConversionRecipe | null {

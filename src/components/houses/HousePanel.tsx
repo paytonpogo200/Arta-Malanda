@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { ChevronDown, ChevronUp, Home, Loader2, Lock, PawPrint, RefreshCw, Settings, Trash2, Unlock } from 'lucide-react';
 import { EMPTY_ITEM_DRAFT, ItemEditorFields, draftFromInventoryItem, itemDraftPayload, type ItemDraft } from '@/components/inventory/ItemEditorFields';
 import { InventorySlot } from '@/components/inventory/InventorySlot';
-import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
+import { ItemInspection } from '@/components/inventory/ItemInspection';
+import { ItemCreator } from '@/components/assets/ItemCreator';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { SelectField, TextField } from '@/components/ui/Field';
@@ -17,7 +18,7 @@ import { normalizeHousePayload, type HousePayload } from '@/features/houses/data
 import { inventoryItemsCanStack, quantityStepForItem } from '@/features/inventory/data';
 import { useDragAutoScroll } from '@/hooks/useDragAutoScroll';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
-import type { Character, House, InventoryItem, LoadoutModifierKey, ShopVendor, Spell } from '@/lib/types';
+import type { Character, ClassTemplate, House, InventoryItem, LoadoutModifierKey, ShopVendor, Spell } from '@/lib/types';
 
 type HousePanelProps = {
   ownerUserId: string | null;
@@ -25,6 +26,7 @@ type HousePanelProps = {
   viewerUserId: string;
   profiles?: CampaignProfile[];
   characters?: Character[];
+  classes?: ClassTemplate[];
   canManage: boolean;
   canAdd: boolean;
   characterInventoryItems?: InventoryItem[];
@@ -171,7 +173,7 @@ type HouseSettingsDraft = {
   isMain: boolean;
 };
 
-export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, characters = [], canAdd, characterInventoryItems = [], onCharacterInventoryChanged }: HousePanelProps) {
+export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, characters = [], classes = [], canAdd, characterInventoryItems = [], onCharacterInventoryChanged }: HousePanelProps) {
   const [homes, setHomes] = useState<House[]>([]);
   const [homeDetails, setHomeDetails] = useState<Record<string, HousePayload>>({});
   const [selectedHomeKey, setSelectedHomeKey] = useState('');
@@ -201,7 +203,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
   const [error, setError] = useState('');
   const [targetSlot, setTargetSlot] = useState<string | null>(null);
   const [itemModal, setItemModal] = useState<{ home: House; slot: number; parentItemId: string | null; item?: InventoryItem } | null>(null);
-  const [bookSpread,setBookSpread] = useState(0);
+  const [editingDesign,setEditingDesign] = useState(false);
   const [itemDraft, setItemDraft] = useState<ItemDraft>(EMPTY_ITEM_DRAFT);
   const [dropQuantity, setDropQuantity] = useState(1);
   const [spells, setSpells] = useState<Spell[]>([]);
@@ -389,7 +391,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
   function openItem(home: House, slot: number, parentItemId: string | null, item?: InventoryItem) {
     if (!item && !canAdd) return;
     setSelectedHomeKey(`${home.source}:${home.id}`);
-    setBookSpread(0); setItemModal({ home, slot, parentItemId, item });
+    setEditingDesign(false); setItemModal({ home, slot, parentItemId, item });
     setItemDraft(item ? draftFromInventoryItem(item) : EMPTY_ITEM_DRAFT);
     setDropQuantity(item?.quantity ?? 1);
     setEnhanceOpen(false);
@@ -423,38 +425,6 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
     });
   }
 
-  async function addItem(event: FormEvent) {
-    event.preventDefault();
-    if (!ownerUserId || !itemModal || itemModal.item || !itemDraft.name.trim() || !canAdd) return;
-    const addingToStable = isStableDestination(itemModal.home, itemModal.parentItemId);
-    if (addingToStable && itemDraft.type !== 'pet') {
-      setError('Only animals can be placed in stable slots.');
-      return;
-    }
-    if (itemDraft.type === 'pet' && !addingToStable) {
-      setError('Animals can only be placed in stable slots.');
-      return;
-    }
-    if (itemDraft.type === 'pet' && itemModal.home.kind === 'wagon-home') {
-      setError('Animals need an active pet slot or a Caged Wagon stable.');
-      return;
-    }
-    const modalHome = itemModal.home;
-    const addUrl = modalHome.source === 'mobile'
-      ? `/api/houses/mobile-items/${modalHome.id}`
-      : `/api/houses/${ownerUserId}/items`;
-    await requestHouseChange(addUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...itemDraftPayload(itemDraft),
-        homeId: modalHome.id,
-        parentItemId: itemModal.parentItemId,
-        slotIndex: itemModal.slot,
-        actorCharacterId: caretakerCharacterId
-      })
-    });
-  }
 
   async function reorderHome(homeIndex: number, direction: -1 | 1) {
     if (!ownerUserId || !canAdd) return;
@@ -565,10 +535,8 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...itemDraftPayload({
-          ...itemDraft,
-          quantity: Math.max(quantityStepForItem(itemDraft), itemDraft.quantity)
-        }),
+        name:itemDraft.name,rarity:itemDraft.rarity,
+        bookData:itemDraftPayload(itemDraft).bookData,expectedBookRevision:itemDraft.bookRevision ?? 0,
         actorCharacterId: caretakerCharacterId
       })
     });
@@ -577,6 +545,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
   function renderItemEditor() {
     return (
       <ItemEditorFields
+        classes={classes}
         draft={itemDraft}
         spells={spells}
         quantityStep={quantityStepForItem(itemDraft)}
@@ -896,7 +865,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
         </div>
       )}
 
-      {itemModal && (
+      {itemModal && itemModal.item && !editingDesign && (
         <Modal size={itemModal.item?.type==='book' ? 'wide' : 'default'} title={itemModal.item ? (itemModal.item.displayName || itemModal.item.name) : 'Add house item'} onClose={() => setItemModal(null)}>
           {error && (itemModal.item?.type==='book' || itemDraft.type==='book') && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
           {itemModal.item?.type === 'pet' && (
@@ -922,11 +891,7 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
           )}
           {itemModal.item ? (
             <div className="space-y-3">
-              {itemModal.item.type==='book' && <BookReader title={itemModal.item.displayName || itemModal.item.name} author={itemModal.item.bookData?.author} pages={pagesFromBookContent(itemModal.item.itemDescription ?? '')} bookData={itemModal.item.bookData} spreadIndex={bookSpread} onSpreadChange={setBookSpread} />}
-              <div className="rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm text-[var(--muted)]">
-                <p>{itemModal.item.type} · {itemModal.item.rarity} · Quantity {itemModal.item.quantity}</p>
-                {itemModal.item.isAccessory && <p className="mt-1 font-black uppercase tracking-wide text-[var(--brass)]">Accessory</p>}
-              </div>
+              <ItemInspection key={itemModal.item.id} item={itemModal.item} spells={spells} classes={classes} character={characters.find(entry => entry.id === caretakerCharacterId)} />
               {itemModalCanManage && (
                 <div className="grid gap-2">
                   {itemModal.item.type === 'pet' && availableStables.length > 0 && (
@@ -958,21 +923,28 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
                   </div>
                 </div>
               )}
-              {canAdd && (
+              {canAdd && !itemModal.item.catalogItemId && itemModal.item.type!=='book' && (
+                <Button type="button" onClick={() => setEditingDesign(true)}>Edit item</Button>
+              )}
+              {canAdd && !itemModal.item.catalogItemId && itemModal.item.type==='book' && (
                 <form onSubmit={updateItem} className="grid gap-3 rounded-2xl border border-[var(--line)] bg-black/10 p-3">
                   {renderItemEditor()}
                   <Button variant="primary" disabled={!itemDraft.name.trim() || saving}>Save item</Button>
                 </form>
               )}
             </div>
-          ) : (
-            <form onSubmit={addItem} className="grid gap-3">
-              {renderItemEditor()}
-              <Button variant="primary" disabled={!itemDraft.name.trim() || saving}>Add item</Button>
-            </form>
-          )}
+          ) : null}
         </Modal>
       )}
+      {itemModal && canAdd && (!itemModal.item || editingDesign) && <ItemCreator
+        mode={itemModal.item ? 'edit' : 'create'} instance={itemModal.item} initialPersistence="one-off"
+        propertyKind={isStableDestination(itemModal.home,itemModal.parentItemId) ? 'stable' : 'house'}
+        destination={{homeId:itemModal.home.id,homeSource:itemModal.home.source,ownerUserId:ownerUserId ?? undefined,actorCharacterId:caretakerCharacterId,
+          label:itemModal.home.name,parentItemId:itemModal.parentItemId,slotIndex:itemModal.slot}}
+        characters={characters} classes={classes} spells={spells}
+        onClose={() => { if (editingDesign) setEditingDesign(false);else setItemModal(null); }}
+        onSaved={() => {setItemModal(null);setEditingDesign(false);void loadHouse(false);onCharacterInventoryChanged?.();}}
+      />}
 
       {houseSettingsOpen && (
         <Modal title={creatingHome ? `Create ${houseSettingsDraft.kind}` : 'Property settings'} onClose={() => { setHouseSettingsOpen(false); setCreatingHome(false); }}>

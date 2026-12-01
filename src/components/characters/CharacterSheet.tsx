@@ -13,7 +13,7 @@ import { ColorField, SelectField, TextAreaField, TextField } from '@/components/
 import { NumberInput } from '@/components/ui/NumberInput';
 import { ResourceBar } from '@/components/ui/ResourceBar';
 import type { CampaignProfile } from '@/features/characters/data';
-import { activeAttributeValue, calculateCharacterSheetStats } from '@/features/characters/stats';
+import { activeAttributeValue, characterSheetStats } from '@/features/characters/stats';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type City, type ClassTemplate, type InventoryItem, type Profile } from '@/lib/types';
 import { signed } from '@/lib/utils/format';
 
@@ -107,10 +107,10 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
   const attributeRows = useMemo(() => ATTRIBUTE_KEYS.map((key) => ({
     key,
     label: ATTRIBUTE_LABELS[key],
-    value: activeAttributeValue(character, inventoryItems, key)
-  })), [character, inventoryItems]);
+    value: activeAttributeValue(character, key)
+  })), [character]);
 
-  const sheetStats = useMemo(() => calculateCharacterSheetStats(character, inventoryItems, classTemplate), [character, classTemplate, inventoryItems]);
+  const sheetStats = characterSheetStats(character);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -346,6 +346,7 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
             onManaChanged={(currentMana) => onSaved({ ...character, currentMana })}
           />
           <InventoryPanel
+            classes={classes}
             character={character}
             canManage={isDm || owned}
             canAdd={isDm}
@@ -355,6 +356,12 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
             viewerUserId={profile.id}
             synchronizedItems={inventoryItems}
             onItemsChanged={setInventoryItems}
+            onEquipmentState={(state) => {
+              if (state.currentHp !== character.currentHp || state.currentMana !== character.currentMana
+                || JSON.stringify(state.effectiveStats) !== JSON.stringify(character.effectiveStats)) {
+                onSaved({ ...character, ...state });
+              }
+            }}
             onResourceChanged={(patch) => onSaved({ ...character, ...patch })}
             spellBookTargets={characters}
             onSpellBookUsed={(result) => {
@@ -369,6 +376,7 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
             />
           )}
           <HousePanel
+            classes={classes}
             ownerUserId={character.ownerUserId}
             caretakerCharacterId={character.id}
             viewerUserId={profile.id}

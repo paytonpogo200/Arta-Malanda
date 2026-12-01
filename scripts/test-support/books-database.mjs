@@ -33,19 +33,22 @@ export async function booksDatabase() {
   `);
   await db.exec(ddl('shop_vendors'));
   await db.exec(`alter table public.shop_vendors add blueprint_type text default 'library',add payout_character_id uuid,add npc_name text default '',add is_custom boolean default true;`);
+  await db.exec(ddl('item_catalog'));
   await db.exec(ddl('market_products'));
   const alterStart=part1.indexOf('alter table public.market_products\n  add column if not exists catalog_item_key');
   await db.exec(part1.slice(alterStart,part1.indexOf(';',alterStart)+1));
   await db.exec(ddl('shop_sections'));
   await db.exec(ddl('inventory_items'));
-  await db.exec(ddl('item_catalog'));
-  await db.exec(`alter table public.inventory_items alter character_id drop not null,add property_id uuid,add book_data jsonb,add book_revision integer default 0;
-    create table public.spell_catalog(id uuid);
+  await db.exec(`alter table public.inventory_items alter character_id drop not null,add property_id uuid,add book_data jsonb,add book_revision integer default 0,
+    add item_catalog_id uuid,add is_independent_item boolean not null default false;
+    create table public.spell_catalog(id uuid,name text);
     create table public.storage_properties(id uuid primary key,owner_user_id uuid,property_kind text);
     create table public.test_wallet(character_id uuid primary key,total integer);
     insert into public.test_wallet values('${id(11)}',100000);
     create function public.normalize_item_name(t text) returns text language sql immutable as $$ select t $$;
     create function public.assert_valid_item_quantity(n text,t text,q numeric) returns numeric language sql as $$ select q $$;
+    create function public.assert_inventory_item_quantity(i public.inventory_items,q numeric) returns numeric language sql as $$ select q $$;
+    create function public.item_catalog_stackable(n text,t text) returns boolean language sql as $$ select t not in ('pet','storage','book','spell book') $$;
     create function public.assert_inventory_access(p public.profiles,c uuid,dm_only boolean) returns public.characters language sql as $$ select * from public.characters where id=c and (p.role='dm' or (not dm_only and owner_user_id=p.id)) $$;
     create function public.profile_runs_shop_vendor(p public.profiles,v public.shop_vendors) returns boolean language sql as $$ select false $$;
     create function public.character_is_in_city(c public.characters,k text) returns boolean language sql as $$ select c.location_city_key=k $$;
@@ -74,6 +77,9 @@ export async function booksDatabase() {
     create function public.catalog_key_for_name(t text) returns text language sql immutable as $$ select public.safe_slug(t) $$;
   `);
   await db.exec(bookSql);
+  await db.exec(sqlFunction(part1,'inventory_item_stack_policy'));
+  await db.exec(sqlFunction(part1,'item_starting_enhancement_modifiers'));
+  await db.exec(sqlFunction(part1,'equipment_flat_totals'));
   await db.exec(sqlFunction(part1,'market_product_record_to_json'));
   await db.exec(`create function public.get_discovered_cities(token text) returns jsonb language sql security definer as $$
     select jsonb_build_object('vendors',jsonb_build_array(jsonb_build_object('id','${id(20)}','name','Library','blueprintType','library','products',(

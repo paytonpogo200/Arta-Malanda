@@ -30,6 +30,8 @@ begin
 exception when duplicate_object then null;
 end $$;
 
+alter type public.item_rarity add value if not exists 'Ascendant' before 'Mythical';
+
 do $$
 begin
   create type public.battle_status as enum ('active', 'ended');
@@ -643,42 +645,10 @@ as $$
   limit 1
 $$;
 
-create or replace function public.character_record_to_json(p_character public.characters)
-returns jsonb
-language sql
-stable
-set search_path = public
-as $$
-  select jsonb_build_object(
-    'id', p_character.id,
-    'name', p_character.name,
-    'kind', p_character.kind,
-    'ownerUserId', p_character.owner_user_id,
-    'classKey', coalesce(p_character.class_key, 'adventurer'),
-    'className', p_character.class_name,
-    'level', p_character.level,
-    'maxHp', p_character.max_hp,
-    'currentHp', p_character.current_hp,
-    'maxMana', p_character.max_mana,
-    'currentMana', p_character.current_mana,
-    'magicResist', p_character.magic_resist,
-    'inventorySlots', p_character.inventory_slots,
-    'giftInventoryOpen', p_character.gift_inventory_open,
-    'spellSlots', p_character.spell_slots,
-    'attributes', p_character.attributes,
-    'classPassives', p_character.class_passives,
-    'personalPassives', p_character.personal_passives,
-    'tokenColor', p_character.token_color,
-    'locationCityKey', p_character.location_city_key,
-    'locationName', p_character.location_name,
-    'previousOwnerName', nullif(p_character.previous_owner_name, '')
-  )
-$$;
 
 
 
-grant execute on function public.profile_from_campaign_session(text) to anon, authenticated;
-grant execute on function public.character_record_to_json(public.characters) to anon, authenticated;
+revoke execute on function public.profile_from_campaign_session(text) from public, anon, authenticated;
 
 
 -- ============================================================
@@ -1738,20 +1708,6 @@ begin
 end;
 $$;
 
-do $$
-declare
-  v_character_id uuid;
-begin
-  for v_character_id in
-    select id
-    from public.characters
-    where kind = 'player'::public.character_kind
-  loop
-    perform public.ensure_character_starter_armor(v_character_id);
-  end loop;
-end;
-$$;
-
 create or replace function public.update_campaign_character(
   p_session_token text,
   p_character_id uuid,
@@ -1769,7 +1725,8 @@ declare
   v_patch jsonb := coalesce(p_patch, '{}'::jsonb);
   v_owner_user_id uuid;
   v_class_key text;
-  v_location record;
+  v_location_key text;
+  v_location_name text;
 begin
   select * into v_profile
   from public.profile_from_campaign_session(p_session_token);
@@ -1817,9 +1774,11 @@ begin
   end if;
 
   if v_patch ? 'locationCityKey' or v_patch ? 'locationName' then
-    select *
-    into v_location
-    from public.resolve_character_location(v_patch->>'locationCityKey', v_patch->>'locationName');
+    select location.location_city_key, location.location_name into v_location_key, v_location_name
+    from public.resolve_character_location(v_patch->>'locationCityKey', v_patch->>'locationName') location;
+  else
+    v_location_key := v_character.location_city_key;
+    v_location_name := v_character.location_name;
   end if;
 
   update public.characters
@@ -1846,8 +1805,8 @@ begin
     attributes = case when v_patch ? 'attributes' and jsonb_typeof(v_patch->'attributes') = 'object' then v_patch->'attributes' else attributes end,
     personal_passives = case when v_patch ? 'personalPassives' then coalesce(v_patch->>'personalPassives', '') else personal_passives end,
     token_color = case when v_patch ? 'tokenColor' then coalesce(nullif(trim(v_patch->>'tokenColor'), ''), token_color) else token_color end,
-    location_city_key = case when v_location is not null then v_location.location_city_key else location_city_key end,
-    location_name = case when v_location is not null then v_location.location_name else location_name end
+    location_city_key = v_location_key,
+    location_name = v_location_name
   where id = p_character_id
   returning * into v_character;
 
@@ -2020,7 +1979,29 @@ create table if not exists public.item_catalog (
 );
 
 alter table public.item_catalog enable row level security;
-revoke all on public.item_catalog from anon, authenticated;
+revoke all on public.item_catalog from public, anon, authenticated;
+
+-- Established installations already initialized their baseline. Never replay
+-- catalog maintenance as part of a routine schema deployment.
+create table if not exists public.app_data_repairs (
+  repair_key text primary key,
+  applied_at timestamptz not null default now()
+);
+alter table public.app_data_repairs enable row level security;
+revoke all on public.app_data_repairs from anon, authenticated;
+insert into public.app_data_repairs (repair_key)
+select 'item-catalog-core-seed-v1' where exists (select 1 from public.item_catalog)
+on conflict do nothing;
+
+alter table public.item_catalog
+  add column if not exists revision integer not null default 0,
+  add column if not exists visual_icon text not null default '';
+
+alter table public.inventory_items
+  add column if not exists item_catalog_id uuid references public.item_catalog(id) on delete restrict,
+  add column if not exists is_independent_item boolean not null default false;
+create index if not exists inventory_item_catalog_idx
+  on public.inventory_items(item_catalog_id) where item_catalog_id is not null;
 
 drop trigger if exists item_catalog_touch_updated_at on public.item_catalog;
 create trigger item_catalog_touch_updated_at
@@ -2093,6 +2074,8 @@ as $$
     'notes', p_item.notes,
     'canBeEnhanced', p_item.can_be_enhanced,
     'canBeEnchanted', p_item.can_be_enchanted,
+    'visualIcon', p_item.visual_icon,
+    'revision', p_item.revision,
     'active', p_item.is_active,
     'order', p_item.display_order
   )
@@ -2111,7 +2094,6 @@ as $$
       select c.quantity_step
       from public.item_catalog c
       where c.item_key = public.catalog_key_for_name(p_item_name)
-        and c.is_active = true
       limit 1
     ), 1::numeric)
   end
@@ -2128,7 +2110,6 @@ as $$
       select c.is_stackable
       from public.item_catalog c
       where c.item_key = public.catalog_key_for_name(p_item_name)
-        and c.is_active = true
       limit 1
     ), true)
   end
@@ -2143,7 +2124,6 @@ as $$
     select c.can_be_enhanced
     from public.item_catalog c
     where c.item_key = public.catalog_key_for_name(p_item_name)
-      and c.is_active = true
     limit 1
   ), lower(concat_ws(' ', coalesce(p_material, ''), coalesce(p_item_name, ''))) like '%mythril%'
       and public.normalize_item_type(p_item_type) in ('weapon', 'shield', 'armor', 'tool'))
@@ -2158,7 +2138,6 @@ as $$
     select c.can_be_enchanted
     from public.item_catalog c
     where c.item_key = public.catalog_key_for_name(p_item_name)
-      and c.is_active = true
     limit 1
   ), lower(concat_ws(' ', coalesce(p_material, ''), coalesce(p_item_name, ''))) like '%mythril%'
       and public.normalize_item_type(p_item_type) in ('weapon', 'shield', 'tool'))
@@ -2260,6 +2239,250 @@ begin
 end;
 $$;
 
+-- CATALOG_INSTANCE_RULES_BEGIN
+create or replace function public.inventory_item_quantity_step(p_item public.inventory_items)
+returns numeric language sql stable set search_path = public as $$
+  select case
+    when p_item.item_catalog_id is not null then (select c.quantity_step from public.item_catalog c where c.id = p_item.item_catalog_id)
+    when p_item.modifiers #>> '{itemDetails,quantityStep}' in ('0.5','1')
+      then (p_item.modifiers #>> '{itemDetails,quantityStep}')::numeric
+    when p_item.is_independent_item then case when p_item.item_type in ('material','ore')
+      and lower(p_item.item_name) in ('bronze scale','iron scale','steel scale','mythril scale','vaylium scale','dragonscale scale','dragon scale')
+      then 0.5 else 1 end
+    else public.item_quantity_step(p_item.item_name, p_item.item_type)
+  end
+$$;
+
+create or replace function public.assert_inventory_item_quantity(p_item public.inventory_items, p_quantity numeric)
+returns numeric language plpgsql stable set search_path = public as $$
+begin
+  if p_quantity is null or p_quantity <= 0 or p_quantity > 99999999999
+     or mod(p_quantity, public.inventory_item_quantity_step(p_item)) <> 0 then
+    raise exception 'Choose a positive quantity in the item''s allowed increments.';
+  end if;
+  return p_quantity;
+end $$;
+
+create or replace function public.inventory_item_stack_policy(p_item public.inventory_items)
+returns boolean language sql stable set search_path = public as $$
+  select not p_item.is_storage and p_item.item_type not in ('pet','storage','book','spell book') and
+    case when p_item.item_catalog_id is not null then
+      (select c.is_stackable from public.item_catalog c where c.id = p_item.item_catalog_id)
+    when p_item.modifiers #>> '{itemDetails,stackable}' in ('true','false')
+      then (p_item.modifiers #>> '{itemDetails,stackable}')::boolean
+    when p_item.is_independent_item then true
+    else public.item_catalog_stackable(p_item.item_name, p_item.item_type) end
+$$;
+
+create or replace function public.inventory_item_forge_allowed(p_item public.inventory_items, p_enchant boolean)
+returns boolean language sql stable set search_path = public as $$
+  select case
+    when p_item.item_catalog_id is not null then (
+      select case when p_enchant then c.can_be_enchanted else c.can_be_enhanced end
+      from public.item_catalog c where c.id = p_item.item_catalog_id
+    )
+    when p_item.is_independent_item then lower(coalesce(p_item.material,'')) = 'mythril' and
+      (case when p_enchant then p_item.item_type in ('weapon','shield','tool')
+       else p_item.item_type in ('weapon','shield','armor','tool') end)
+    when p_enchant then public.item_catalog_can_be_enchanted(p_item.item_name,p_item.item_type,p_item.material)
+    else public.item_catalog_can_be_enhanced(p_item.item_name,p_item.item_type,p_item.material)
+  end
+$$;
+
+create or replace function public.item_starting_enhancement_modifiers(p_defaults jsonb)
+returns jsonb language sql immutable set search_path=public,pg_temp as $$
+  select coalesce(jsonb_object_agg(stat,amount),'{}'::jsonb) from (
+    select stat,count(*) amount
+    from jsonb_array_elements_text(coalesce(p_defaults->'enhancements','[]'::jsonb)) values_by_stat(stat)
+    group by stat
+  ) totals
+$$;
+revoke execute on function public.item_starting_enhancement_modifiers(jsonb) from public,anon,authenticated;
+
+create or replace function public.equipment_flat_totals(p_defaults jsonb, p_instance jsonb)
+returns jsonb language sql immutable set search_path = public, pg_temp as $$
+  select coalesce((
+    select jsonb_object_agg(key, total)
+    from (
+      select entry.key, sum((entry.value #>> '{}')::numeric) as total
+      from (
+        select key,value from jsonb_each(coalesce(p_defaults,'{}'::jsonb))
+        union all
+        select key,value from jsonb_each(coalesce(p_instance,'{}'::jsonb))
+      ) entry where entry.key <> 'effects' and (jsonb_typeof(entry.value) = 'number'
+        or (jsonb_typeof(entry.value) = 'string' and entry.value #>> '{}' ~ '^-?[0-9]+(\.[0-9]+)?$'))
+      group by entry.key
+    ) totals
+  ), '{}'::jsonb)
+$$;
+
+create or replace function public.inventory_item_effective_modifiers(p_item public.inventory_items)
+returns jsonb language sql stable set search_path = public as $$
+  select public.equipment_flat_totals((select default_modifiers from public.item_catalog where id=p_item.item_catalog_id),p_item.modifiers)
+$$;
+revoke execute on function public.inventory_item_quantity_step(public.inventory_items),
+  public.assert_inventory_item_quantity(public.inventory_items,numeric),
+  public.inventory_item_stack_policy(public.inventory_items),
+  public.inventory_item_forge_allowed(public.inventory_items,boolean),
+  public.inventory_item_effective_modifiers(public.inventory_items),
+  public.equipment_flat_totals(jsonb,jsonb) from public, anon, authenticated;
+-- CATALOG_INSTANCE_RULES_END
+
+-- EQUIPMENT_EFFECTS_BEGIN
+-- New structured entries live beside existing flat keys in the modifier document.
+-- All item copy/transfer paths already preserve this object.
+create or replace function public.validate_equipment_effects(p_value jsonb, p_eligible boolean)
+returns void language plpgsql stable set search_path = public, pg_temp as $$
+declare
+  v_effect jsonb;
+  v_value numeric;
+begin
+  if not p_value ? 'effects' then return; end if;
+  if jsonb_typeof(p_value->'effects') <> 'array' then raise exception 'Equipment effects must be a list.'; end if;
+  if jsonb_array_length(p_value->'effects') > 128 then raise exception 'An item can contain up to 128 effects.'; end if;
+  if p_eligible is not true and jsonb_array_length(p_value->'effects') > 0 then
+    raise exception 'Only weapons, armor, shields and accessories can have equipment effects.';
+  end if;
+  for v_effect in select value from jsonb_array_elements(p_value->'effects') loop
+    if jsonb_typeof(v_effect) <> 'object' then raise exception 'Invalid equipment effect.'; end if;
+    if exists (select 1 from jsonb_object_keys(v_effect) as key where key not in ('stat','mode','value','classKey'))
+      or coalesce(v_effect->>'stat','') not in ('strength','accuracy','intelligence','vitality','recovery','mana_regen','charisma',
+        'wisdom_cunning','perception','alchemy','stealth','agility','defense','magic_resist','health','mana')
+      or coalesce(v_effect->>'mode','') not in ('flat','percent')
+      or jsonb_typeof(v_effect->'value') is distinct from 'number'
+      or (v_effect ? 'classKey' and (jsonb_typeof(v_effect->'classKey') is distinct from 'string'
+        or not exists (select 1 from public.class_templates c where c.class_key = v_effect->>'classKey'))) then
+      raise exception 'Choose a valid statistic, adjustment, value, and campaign class.';
+    end if;
+    v_value := (v_effect->>'value')::numeric;
+    if abs(v_value) > 10000 or scale(v_value) > 2 then raise exception 'Enter a value up to 10000 with at most two decimal places.'; end if;
+  end loop;
+end
+$$;
+
+create or replace function public.validate_inventory_equipment_effects()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if tg_op = 'INSERT' or (new.modifiers->'effects',new.item_type,new.is_accessory)
+      is distinct from (old.modifiers->'effects',old.item_type,old.is_accessory) then
+    perform public.validate_equipment_effects(new.modifiers, new.item_type in ('weapon','armor','shield','accessory') or new.is_accessory);
+  end if;
+  return new;
+end
+$$;
+
+drop trigger if exists validate_inventory_equipment_effects on public.inventory_items;
+create trigger validate_inventory_equipment_effects
+before insert or update of modifiers, item_type, is_accessory on public.inventory_items
+for each row execute function public.validate_inventory_equipment_effects();
+
+create or replace function public.inventory_equipment_effects(p_item public.inventory_items)
+returns jsonb language sql stable set search_path = public, pg_temp as $$
+  select coalesce((select c.default_modifiers->'effects' from public.item_catalog c where id=p_item.item_catalog_id),'[]'::jsonb)
+    || coalesce(p_item.modifiers->'effects','[]'::jsonb)
+$$;
+
+create or replace function public.equipment_modifier_stat(p_key text)
+returns text language sql immutable set search_path = public, pg_temp as $$
+  select case p_key
+    when 'armor' then 'defense' when 'shield' then 'defense' when 'defence' then 'defense'
+    when 'magicResist' then 'magic_resist' when 'magicResistance' then 'magic_resist'
+    when 'hp' then 'health' when 'maxHp' then 'health' when 'max_hp' then 'health'
+    when 'maxMana' then 'mana' when 'max_mana' then 'mana'
+    else p_key end
+$$;
+
+create or replace function public.compute_equipment_stats(p_character public.characters, p_equipped public.inventory_items[])
+returns jsonb language sql stable set search_path = public, pg_temp as $$
+  with equipped as (
+    select * from unnest(p_equipped)
+  ), bases as (
+    select stat, case when p_character.attributes->>stat ~ '^[+-]?[0-9]+(\.[0-9]+)?$'
+      then (p_character.attributes->>stat)::numeric else 0 end as base
+    from unnest(array['strength','accuracy','intelligence','vitality','recovery','mana_regen',
+      'charisma','wisdom_cunning','perception','alchemy','stealth','agility']) stat
+    union all select 'health',p_character.max_hp
+    union all select 'mana',p_character.max_mana
+    union all select 'magic_resist',p_character.magic_resist
+    union all select 'defense', case when p_character.attributes->>'vitality' ~ '^[+-]?[0-9]+(\.[0-9]+)?$'
+      then (p_character.attributes->>'vitality')::numeric else 0 end
+      + case when exists (select 1 from equipped where loadout_slot='armor' and item_type='armor') then
+        coalesce((select case when lower(c.armor) like '%heavy%' then 13 when lower(c.armor) like '%medium%' then 10
+          when lower(c.armor) like '%light%' then 7 else 0 end from public.class_templates c
+          where c.class_key=p_character.class_key),0) else 0 end
+  ), terms as (
+    -- Existing equipment (including legacy active pet bonuses) contributes flat values once.
+    select public.equipment_modifier_stat(term.key) as stat, (term.value #>> '{}')::numeric as flat, 0::numeric as pct
+    from equipped i cross join lateral jsonb_each(public.inventory_item_effective_modifiers(i)) term
+    where jsonb_typeof(term.value)='number'
+    union all
+    select e.value->>'stat',
+      case when e.value->>'mode'='flat' then (e.value->>'value')::numeric else 0 end,
+      case when e.value->>'mode'='percent' then (e.value->>'value')::numeric / 100 else 0 end
+    from equipped i cross join lateral jsonb_array_elements(public.inventory_equipment_effects(i)) e
+    where (i.loadout_slot in ('weapon','armor','shield') or i.loadout_slot like 'accessory-%')
+      and (not e.value ? 'classKey' or e.value->>'classKey'=p_character.class_key)
+  ), totals as (
+    select stat, sum(flat) as flat, sum(pct) as pct from terms group by stat
+  ), resolved as (
+    select base.stat, round(base.base + coalesce(effect.flat,0) + base.base * coalesce(effect.pct,0)
+      + case when base.stat='defense' then coalesce(vitality.flat,0) + coalesce(vitality.pct,0) * coalesce(vitality_base.base,0)
+          else 0 end) as value
+    from bases base left join totals effect on effect.stat=base.stat
+    left join totals vitality on vitality.stat='vitality'
+    left join bases vitality_base on vitality_base.stat='vitality'
+  )
+  select jsonb_object_agg(stat, least(2147483647,greatest(case when stat in ('health','mana') then 0 else -2147483648 end,value)))
+  from resolved
+$$;
+
+create or replace function public.character_effective_stats(p_character public.characters)
+returns jsonb language sql stable set search_path = public, pg_temp as $$
+  select public.compute_equipment_stats(p_character,
+    array(select i from public.inventory_items i where i.character_id=p_character.id and i.loadout_slot is not null))
+$$;
+
+revoke execute on function public.validate_equipment_effects(jsonb,boolean), public.validate_inventory_equipment_effects(),
+  public.inventory_equipment_effects(public.inventory_items), public.equipment_modifier_stat(text),
+  public.character_effective_stats(public.characters),
+  public.compute_equipment_stats(public.characters,public.inventory_items[]) from public, anon, authenticated;
+
+create or replace function public.character_record_to_json(p_character public.characters)
+returns jsonb
+language sql
+stable
+set search_path = public
+as $$
+  with stats as materialized (select public.character_effective_stats(p_character) as value)
+  select jsonb_build_object(
+    'id', p_character.id,
+    'name', p_character.name,
+    'kind', p_character.kind,
+    'ownerUserId', p_character.owner_user_id,
+    'classKey', coalesce(p_character.class_key, 'adventurer'),
+    'className', p_character.class_name,
+    'level', p_character.level,
+    'maxHp', p_character.max_hp,
+    'currentHp', least(p_character.current_hp, (stats.value->>'health')::int),
+    'maxMana', p_character.max_mana,
+    'currentMana', least(p_character.current_mana, (stats.value->>'mana')::int),
+    'magicResist', p_character.magic_resist,
+    'inventorySlots', p_character.inventory_slots,
+    'giftInventoryOpen', p_character.gift_inventory_open,
+    'spellSlots', p_character.spell_slots,
+    'attributes', p_character.attributes,
+    'classPassives', p_character.class_passives,
+    'personalPassives', p_character.personal_passives,
+    'tokenColor', p_character.token_color,
+    'locationCityKey', p_character.location_city_key,
+    'locationName', p_character.location_name,
+    'previousOwnerName', nullif(p_character.previous_owner_name, ''),
+    'effectiveStats', stats.value
+  ) from stats
+$$;
+revoke execute on function public.character_record_to_json(public.characters) from public, anon, authenticated;
+-- EQUIPMENT_EFFECTS_END
+
 drop function if exists public.upsert_item_catalog_entry(text, text, text, text, text[], integer, boolean, jsonb, text, boolean, integer, text, boolean, integer);
 drop function if exists public.upsert_item_catalog_entry(text, text, text, text, text[], numeric, boolean, jsonb, text, boolean, integer, text, boolean, integer);
 drop function if exists public.upsert_item_catalog_entry(text, text, text, text, text[], integer, boolean, jsonb, text, boolean, integer, text, boolean, integer, boolean);
@@ -2359,9 +2582,14 @@ begin
       can_be_enhanced = case when excluded.can_be_enhanced then true else public.item_catalog.can_be_enhanced end,
       can_be_enchanted = case when excluded.can_be_enchanted then true else public.item_catalog.can_be_enchanted end,
       is_active = excluded.is_active,
-      display_order = excluded.display_order
+        display_order = excluded.display_order
+  where public.item_catalog.revision = 0
+    and not exists (select 1 from public.inventory_items i where i.item_catalog_id = public.item_catalog.id)
   returning id into v_id;
 
+  if v_id is null then
+    select id into v_id from public.item_catalog where item_key = public.catalog_key_for_name(v_item_name);
+  end if;
   return v_id;
 end;
 $$;
@@ -2369,6 +2597,7 @@ $$;
 -- Seed/refresh global item catalog from source assets.
 do $$
 begin
+  if exists (select 1 from public.app_data_repairs where repair_key = 'item-catalog-core-seed-v1') then return; end if;
   perform public.upsert_item_catalog_entry('Leather Armor', 'armor', 'Common', 'Armor', array['Starter armor', '-1 Vitality']::text[], 1, true, '{"vitality": -1}'::jsonb, 'Leather', false, 0, 'Starter armor. -1 Vitality while active.', true, 5);
   perform public.upsert_item_catalog_entry('History Book', 'book', 'Common', 'Books', array['Table-resolved contents']::text[], 1, false, '{}'::jsonb, '', false, 0, 'A general history volume. Resolve its contents at the table.', true, 6);
   perform public.upsert_item_catalog_entry('Alchemy Book', 'book', 'Common', 'Books', array['Table-resolved contents']::text[], 1, false, '{}'::jsonb, '', false, 0, 'An alchemical study text. Resolve its contents at the table.', true, 7);
@@ -2482,10 +2711,6 @@ begin
     'vaylium-armor'
   );
 
-  delete from public.item_catalog
-  where item_key in ('basic-meal', 'tavern-meal', 'inn-room', 'fine-inn')
-    and category = 'Market Tavern';
-
   perform public.upsert_item_catalog_entry('Acer Root', 'plant', 'Uncommon', 'Alchemy Ingredient', array['Strength']::text[], 1, true, '{}'::jsonb, '', false, 0, 'Has Strength property when used as an ingredient', true, 10);
   perform public.upsert_item_catalog_entry('Aethercap', 'plant', 'Uncommon', 'Alchemy Ingredient', array['Sorcery']::text[], 1, true, '{}'::jsonb, '', false, 0, 'Has Sorcery property when used as an ingredient', true, 20);
   perform public.upsert_item_catalog_entry('Agilis', 'plant', 'Uncommon', 'Alchemy Ingredient', array['Agility']::text[], 1, true, '{}'::jsonb, '', false, 0, 'Has Agility property when used as an ingredient', true, 30);
@@ -2576,12 +2801,6 @@ begin
   perform public.upsert_item_catalog_entry('Vaylium Armor', 'armor', 'Epic', 'Armor Creation', array['+3 Intelligence', '+1 Magic Resist']::text[], 1, true, jsonb_build_object('intelligence', 3, 'magic_resist', 1), 'Vaylium', false, 0, 'Armor tuned for arcane defence.', true, 870);
   perform public.upsert_item_catalog_entry('Dragonscale Armor', 'armor', 'Legendary', 'Armor Creation', array['+2 Vitality', '+5 Magic Resist']::text[], 1, true, jsonb_build_object('vitality', 2, 'magic_resist', 5), 'Dragonscale', false, 0, 'Legendary armor with immense magical resilience.', true, 880);
 end $$;
-
-update public.item_catalog
-set item_type = public.normalize_item_type(item_type);
-
-delete from public.item_catalog
-where item_key = 'mountian-rune';
 
 -- Alchemy and potion foundation.
 
@@ -2781,6 +3000,7 @@ declare
   v_definition record;
   v_strength record;
 begin
+  if exists (select 1 from public.app_data_repairs where repair_key = 'item-catalog-core-seed-v1') then return; end if;
   perform public.upsert_item_catalog_entry('Empty Flask', 'potion', 'Common', 'Alchemy Supplies', array['Brewing vessel']::text[], 1, true, '{}'::jsonb, '', false, 0, 'Empty byproduct of drinking a potion.', true, 900);
   perform public.upsert_item_catalog_entry('Arcane Nector', 'potion', 'Uncommon', 'Alchemy Supplies', array['Potion canvas']::text[], 1, true, '{}'::jsonb, '', false, 0, 'Required canvas for every brewed potion.', true, 901);
 
@@ -2812,6 +3032,12 @@ begin
   end loop;
 end $$;
 
+-- Normalize pre-catalog items once, never re-author existing copies on deploy.
+do $$
+begin
+  insert into public.app_data_repairs (repair_key) values ('legacy-item-normalization-v1') on conflict do nothing;
+  if not found then return; end if;
+
 update public.inventory_items
 set item_type = public.normalize_item_type(item_type),
     item_name = case when item_name = 'Mountian Rune' then 'Mountain Rune' else public.normalize_item_name(item_name) end,
@@ -2822,7 +3048,8 @@ set item_type = public.normalize_item_type(item_type),
       when public.potion_property_from_name(item_name) in ('Healing', 'Mana Regen') then null
       when lower(public.normalize_item_name(item_name)) = 'empty flask' then null
       else coalesce(potion_quality, public.potion_quality_from_name(item_name))
-    end;
+    end
+where item_catalog_id is null and not is_independent_item;
 
 update public.inventory_items
 set item_type = 'potion',
@@ -2830,7 +3057,9 @@ set item_type = 'potion',
     potion_strength = null,
     potion_property = null,
     potion_quality = null
-where lower(item_name) in ('empty flask', 'arcane nector');
+where item_catalog_id is null and not is_independent_item
+  and lower(item_name) in ('empty flask', 'arcane nector');
+end $$;
 
 drop function if exists public.loadout_slot_accepts_item(text, text);
 
@@ -3092,9 +3321,13 @@ returns boolean
 language sql
 stable
 as $$
-  select lower(public.normalize_item_name(a.item_name)) = lower(public.normalize_item_name(b.item_name))
+  select a.item_catalog_id is not distinct from b.item_catalog_id
+    and a.is_independent_item = b.is_independent_item
+    and (a.item_catalog_id is not null or lower(public.normalize_item_name(a.item_name)) = lower(public.normalize_item_name(b.item_name)))
     and public.normalize_item_type(a.item_type) = public.normalize_item_type(b.item_type)
-    and a.rarity = b.rarity
+    and (a.item_catalog_id is not null or a.rarity = b.rarity)
+    and (not a.is_independent_item and a.item_catalog_id is null or (
+      a.display_name is not distinct from b.display_name and a.item_description = b.item_description))
     and coalesce(a.enchantment, '') = coalesce(b.enchantment, '')
     and coalesce(a.rune_name, '') = coalesce(b.rune_name, '')
     and coalesce(a.material, '') = coalesce(b.material, '')
@@ -3109,8 +3342,8 @@ as $$
     and b.item_type <> 'pet'
     and a.is_storage = false
     and b.is_storage = false
-    and public.item_catalog_stackable(a.item_name, a.item_type)
-    and public.item_catalog_stackable(b.item_name, b.item_type)
+    and public.inventory_item_stack_policy(a)
+    and public.inventory_item_stack_policy(b)
 $$;
 
 create or replace function public.inventory_item_is_mythril(
@@ -3188,7 +3421,9 @@ create or replace function public.add_character_inventory_item(
   p_potion_property text default null,
   p_potion_quality text default null,
   p_item_description text default null,
-  p_is_accessory boolean default false
+  p_is_accessory boolean default false,
+  p_catalog_item_id uuid default null,
+  p_independent boolean default false
 )
 returns jsonb
 language plpgsql
@@ -3220,26 +3455,50 @@ declare
   v_potion_property text;
   v_potion_quality text;
   v_item_description text := left(trim(coalesce(p_item_description, '')), 1500);
+  v_pet jsonb;
+  v_defaults jsonb;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
   if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
 
   v_character := public.assert_inventory_access(v_profile, p_character_id, true);
 
+  if p_catalog_item_id is not null then
+    select * into v_catalog from public.item_catalog where id = p_catalog_item_id and is_active for share;
+    if not found or v_catalog.item_type = 'currency' then raise exception 'Choose an active inventory item from the catalog.'; end if;
+    if v_catalog.item_type = 'storage' and p_parent_item_id is not null then raise exception 'Choose a root slot for this storage item.'; end if;
+    v_item_name := v_catalog.item_name;
+    v_item_description := '';
+    p_item_type := v_catalog.item_type;
+    p_rarity := v_catalog.rarity::text;
+    p_material := v_catalog.material;
+    p_is_storage := p_item_type = 'storage';
+    p_is_two_handed := v_catalog.is_two_handed;
+    v_defaults := v_catalog.default_modifiers->'grantDefaults';
+    p_potion_strength := v_defaults->>'potionStrength';
+    p_potion_property := v_defaults->>'potionProperty';
+    p_potion_quality := v_defaults->>'potionQuality';
+    v_is_accessory := v_catalog.item_type = 'accessory';
+    v_storage_capacity := v_catalog.storage_capacity;
+    v_enhancement_count := jsonb_array_length(coalesce(v_defaults->'enhancements','[]'::jsonb));
+    p_enchantment := case when v_defaults ? 'spellId' then
+      (select name from public.spell_catalog where id=(v_defaults->>'spellId')::uuid) end;
+    p_modifiers := public.item_starting_enhancement_modifiers(v_defaults);
+    p_independent := false;
+  elsif not coalesce(p_independent,false) then
+    select * into v_catalog from public.item_catalog
+    where item_key = public.catalog_key_for_name(v_item_name);
+  end if;
+
   if length(trim(coalesce(v_item_name, ''))) = 0 then
     raise exception 'Item name is required.';
   end if;
-
-  select * into v_catalog
-  from public.item_catalog
-  where item_key = public.catalog_key_for_name(v_item_name)
-  limit 1;
 
   v_item_type := public.normalize_item_type(coalesce(nullif(p_item_type, ''), v_catalog.item_type, 'misc'));
   v_rarity := coalesce(nullif(p_rarity, ''), coalesce(v_catalog.rarity::text, 'Common'))::public.item_rarity;
   v_modifiers := case when jsonb_typeof(coalesce(p_modifiers, '{}'::jsonb)) = 'object' then coalesce(p_modifiers, '{}'::jsonb) else '{}'::jsonb end;
 
-  if v_catalog.id is not null then
+  if v_catalog.id is not null and p_catalog_item_id is null then
     v_modifiers := v_catalog.default_modifiers || v_modifiers;
     v_material := v_catalog.material;
     v_is_two_handed := v_catalog.is_two_handed;
@@ -3264,18 +3523,34 @@ begin
     end;
 
     if v_potion_strength is not null and v_potion_property is not null then
-      v_item_name := public.format_potion_item_name(v_potion_strength, v_potion_property, v_potion_quality);
-      v_rarity := public.potion_rarity_for(v_potion_strength, v_potion_property);
+      if not (coalesce(p_independent,false) and v_modifiers ? 'itemDetails') then
+        v_item_name := public.format_potion_item_name(v_potion_strength, v_potion_property, v_potion_quality);
+      end if;
+      if p_catalog_item_id is null and not (coalesce(p_independent,false) and v_modifiers ? 'itemDetails') then
+        v_rarity := public.potion_rarity_for(v_potion_strength, v_potion_property);
+      end if;
     end if;
   end if;
 
-  v_quantity := public.assert_valid_item_quantity(v_item_name, v_item_type, v_quantity);
+  v_item.item_catalog_id := p_catalog_item_id;
+  v_item.is_independent_item := coalesce(p_independent,false);
+  v_item.item_name := v_item_name;
+  v_item.item_type := v_item_type;
+  v_item.modifiers := v_modifiers;
+  v_item.is_storage := coalesce(p_is_storage,false);
+  v_quantity := public.assert_inventory_item_quantity(v_item,v_quantity);
+  if p_catalog_item_id is not null and (not v_catalog.is_stackable or v_item_type in ('pet','storage','book','spell book'))
+     and v_quantity <> 1 then raise exception 'Grant this item one at a time.'; end if;
+  if v_item.is_independent_item and v_modifiers ? 'itemDetails'
+     and not public.inventory_item_stack_policy(v_item) and v_quantity <> 1 then
+    raise exception 'Grant this item one at a time.';
+  end if;
   if v_item_type = 'storage'::text then
     v_quantity := 1;
   end if;
 
   if v_item_type = 'pet' then
-    return public.place_pet_item_for_character(
+    v_pet := public.place_pet_item_for_character(
       v_character.id,
       v_item_name,
       null,
@@ -3290,6 +3565,14 @@ begin
       v_enhancement_count,
       v_is_two_handed
     );
+    if p_catalog_item_id is not null or p_independent then
+      update public.inventory_items set item_catalog_id = p_catalog_item_id,
+        is_independent_item = coalesce(p_independent,false)
+      where id = (v_pet->>'id')::uuid returning * into v_item;
+      if not found then raise exception 'Animal placement could not be verified.'; end if;
+      return public.inventory_item_record_to_json(v_item);
+    end if;
+    return v_pet;
   end if;
 
   v_make_storage_container := v_item_type = 'storage'::text
@@ -3311,7 +3594,7 @@ begin
     insert into public.inventory_items (
       character_id, parent_item_id, slot_index, item_name, item_type, rarity, quantity,
       item_description, is_accessory, is_storage, storage_active, storage_capacity, modifiers, enchantment, material, enhancement_count,
-      is_two_handed, potion_strength, potion_property, potion_quality
+      is_two_handed, potion_strength, potion_property, potion_quality, item_catalog_id, is_independent_item
     )
     values (
       p_character_id,
@@ -3320,7 +3603,7 @@ begin
       v_item_name, v_item_type, v_rarity, 1,
       v_item_description, v_is_accessory, true, v_storage_should_activate, greatest(1, coalesce(nullif(v_storage_capacity, 0), 6)), v_modifiers,
       nullif(trim(coalesce(p_enchantment, '')), ''), v_material, v_enhancement_count,
-      v_is_two_handed, v_potion_strength, v_potion_property, v_potion_quality
+      v_is_two_handed, v_potion_strength, v_potion_property, v_potion_quality, p_catalog_item_id, coalesce(p_independent,false)
     )
     returning * into v_storage_item;
 
@@ -3330,6 +3613,12 @@ begin
     end if;
   end if;
 
+  if p_slot_index is null and p_parent_item_id is null then
+    -- Allocate through the same grant RPC for both the wizard and explicit inventory grants.
+    perform 1 from public.characters where id=p_character_id for update;
+    p_slot_index := public.find_first_free_inventory_slot(p_character_id,null,v_character.inventory_slots);
+    if p_slot_index is null then raise exception 'Inventory full.'; end if;
+  end if;
   perform public.assert_inventory_slot_capacity(v_character, p_parent_item_id, p_slot_index);
 
   select * into v_target
@@ -3342,10 +3631,13 @@ begin
   limit 1;
 
   if v_target.id is not null then
-    if lower(public.normalize_item_name(v_target.item_name)) = lower(public.normalize_item_name(v_item_name))
+    if v_target.item_catalog_id is not distinct from p_catalog_item_id
+      and v_target.is_independent_item = coalesce(p_independent,false)
+      and (p_catalog_item_id is not null or lower(public.normalize_item_name(v_target.item_name)) = lower(public.normalize_item_name(v_item_name)))
       and coalesce(v_target.display_name, '') = ''
       and public.normalize_item_type(v_target.item_type) = public.normalize_item_type(v_item_type)
-      and v_target.rarity = v_rarity
+      and (p_catalog_item_id is not null or v_target.rarity = v_rarity)
+      and (p_catalog_item_id is null and not coalesce(p_independent,false) or v_target.item_description = v_item_description)
       and coalesce(v_target.enchantment, '') = coalesce(nullif(trim(p_enchantment), ''), '')
       and coalesce(v_target.rune_name, '') = ''
       and coalesce(v_target.material, '') = coalesce(v_material, '')
@@ -3356,7 +3648,7 @@ begin
       and v_target.is_two_handed = v_is_two_handed
       and v_target.modifiers = v_modifiers
       and v_target.is_storage = false
-      and public.item_catalog_stackable(v_item_name, v_item_type)
+      and public.inventory_item_stack_policy(v_target)
     then
       update public.inventory_items
       set quantity = quantity + v_quantity
@@ -3371,12 +3663,12 @@ begin
   insert into public.inventory_items (
     character_id, parent_item_id, slot_index, item_name, item_type, rarity, quantity,
     item_description, is_accessory, is_storage, storage_capacity, modifiers, enchantment, material, enhancement_count,
-    is_two_handed, potion_strength, potion_property, potion_quality
+    is_two_handed, potion_strength, potion_property, potion_quality, item_catalog_id, is_independent_item
   )
   values (
     p_character_id, p_parent_item_id, p_slot_index, v_item_name, v_item_type, v_rarity, v_quantity,
     v_item_description, v_is_accessory, false, 0, v_modifiers, nullif(trim(coalesce(p_enchantment, '')), ''), v_material, v_enhancement_count,
-    v_is_two_handed, v_potion_strength, v_potion_property, v_potion_quality
+    v_is_two_handed, v_potion_strength, v_potion_property, v_potion_quality, p_catalog_item_id, coalesce(p_independent,false)
   )
   returning * into v_item;
 
@@ -3790,7 +4082,7 @@ begin
 
   perform public.assert_inventory_access(v_profile, v_item.character_id, false);
 
-  v_drop_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, greatest(0.5, coalesce(p_quantity, 1)));
+  v_drop_quantity := public.assert_inventory_item_quantity(v_item, greatest(0.5, coalesce(p_quantity, 1)));
 
   if v_drop_quantity >= v_item.quantity then
     delete from public.inventory_items where id = v_item.id;
@@ -3844,11 +4136,11 @@ begin
     raise exception 'Unequip that item before splitting it.';
   end if;
 
-  if v_item.is_storage or not public.item_catalog_stackable(v_item.item_name, v_item.item_type) then
+  if not public.inventory_item_stack_policy(v_item) then
     raise exception 'That item cannot be split into stacks.';
   end if;
 
-  v_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, greatest(0.5, coalesce(p_quantity, 1)));
+  v_quantity := public.assert_inventory_item_quantity(v_item, greatest(0.5, coalesce(p_quantity, 1)));
   if v_quantity >= v_item.quantity then
     raise exception 'Split quantity must leave something in the original stack.';
   end if;
@@ -3910,7 +4202,9 @@ begin
     is_two_handed,
     potion_strength,
     potion_property,
-    potion_quality
+    potion_quality,
+    item_catalog_id,
+    is_independent_item
   )
   values (
     v_item.character_id,
@@ -3933,7 +4227,9 @@ begin
     v_item.is_two_handed,
     v_item.potion_strength,
     v_item.potion_property,
-    v_item.potion_quality
+    v_item.potion_quality,
+    v_item.item_catalog_id,
+    v_item.is_independent_item
   )
   returning * into v_new_item;
 
@@ -4095,7 +4391,7 @@ grant execute on function public.format_item_quantity(numeric) to anon, authenti
 grant execute on function public.inventory_item_record_to_json(public.inventory_items) to anon, authenticated;
 grant execute on function public.wallet_balances_for_character(uuid) to anon, authenticated;
 grant execute on function public.get_character_inventory(text, uuid) to anon, authenticated;
-grant execute on function public.assert_inventory_access(public.profiles, uuid, boolean) to anon, authenticated;
+revoke execute on function public.assert_inventory_access(public.profiles, uuid, boolean) from public, anon, authenticated;
 grant execute on function public.find_first_free_inventory_slot(uuid, uuid, int) to anon, authenticated;
 grant execute on function public.assert_inventory_slot_capacity(public.characters, uuid, int) to anon, authenticated;
 grant execute on function public.next_storage_container_slot(uuid) to anon, authenticated;
@@ -4104,7 +4400,8 @@ grant execute on function public.inventory_items_stackable(public.inventory_item
 grant execute on function public.inventory_item_is_mythril(text, text) to anon, authenticated;
 grant execute on function public.inventory_item_is_mobile_home_storage(text, text) to anon, authenticated;
 grant execute on function public.inventory_item_is_caged_wagon_storage(text, text) to anon, authenticated;
-grant execute on function public.add_character_inventory_item(text, uuid, uuid, int, text, text, text, numeric, boolean, int, jsonb, text, text, int, boolean, text, text, text, text, boolean) to anon, authenticated;
+revoke execute on function public.add_character_inventory_item(text,uuid,uuid,int,text,text,text,numeric,boolean,int,jsonb,text,text,int,boolean,text,text,text,text,boolean,uuid,boolean) from public;
+grant execute on function public.add_character_inventory_item(text,uuid,uuid,int,text,text,text,numeric,boolean,int,jsonb,text,text,int,boolean,text,text,text,text,boolean,uuid,boolean) to anon, authenticated;
 grant execute on function public.update_inventory_item_state(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.drop_inventory_item_quantity(text, uuid, numeric) to anon, authenticated;
 grant execute on function public.split_inventory_item_stack(text, uuid, numeric, boolean) to anon, authenticated;
@@ -4268,7 +4565,8 @@ update public.item_catalog
 set item_type = 'book',
     is_stackable = false,
     quantity_step = 1
-where item_key in (
+where not exists (select 1 from public.app_data_repairs where repair_key = 'item-catalog-core-seed-v1')
+  and item_key in (
   'history-book',
   'alchemy-book',
   'bestiary',
@@ -4288,6 +4586,7 @@ where item_key in (
 update public.inventory_items
 set item_type = 'book'
 where item_type = 'quest'
+  and item_catalog_id is null and not is_independent_item
   and public.catalog_key_for_name(item_name) in (
     'history-book',
     'alchemy-book',
@@ -5280,6 +5579,8 @@ do $$
 declare
   v_pet record;
 begin
+  -- Canonical stables already own their animal instances; do not run legacy placement on them.
+  if to_regclass('public.storage_properties') is not null then return; end if;
   for v_pet in
     select i.*
     from public.inventory_items i
@@ -5837,7 +6138,7 @@ begin
     raise exception 'You do not have permission to use that house section.';
   end if;
 
-  v_drop_quantity := public.assert_valid_item_quantity(v_item.item_name, v_item.item_type, greatest(0.5, coalesce(p_quantity, 1)));
+  v_drop_quantity := public.assert_inventory_item_quantity(v_item, greatest(0.5, coalesce(p_quantity, 1)));
 
   if v_drop_quantity >= v_item.quantity then
     delete from public.house_inventory_items where id = v_item.id;
@@ -7168,9 +7469,9 @@ grant execute on function public.drop_house_inventory_item_quantity(text, uuid, 
 grant execute on function public.move_inventory_item_to_house(text, uuid) to anon, authenticated;
 grant execute on function public.move_inventory_item_to_house_slot(text, uuid, int, uuid) to anon, authenticated;
 grant execute on function public.move_house_item_to_inventory(text, uuid, uuid) to anon, authenticated;
-grant execute on function public.place_pet_item_in_caged_wagon_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) to anon, authenticated;
-grant execute on function public.place_pet_item_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) to anon, authenticated;
-grant execute on function public.place_pet_item_in_stable_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) to anon, authenticated;
+revoke execute on function public.place_pet_item_in_caged_wagon_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) from public, anon, authenticated;
+revoke execute on function public.place_pet_item_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) from public, anon, authenticated;
+revoke execute on function public.place_pet_item_in_stable_for_character(uuid, text, text, text, public.item_rarity, numeric, boolean, jsonb, text, text, text, int, boolean) from public, anon, authenticated;
 grant execute on function public.get_location_wagon_storage(text, uuid) to anon, authenticated;
 grant execute on function public.move_inventory_item_to_wagon(text, uuid, uuid, uuid, int) to anon, authenticated;
 grant execute on function public.move_wagon_item_to_inventory(text, uuid, uuid, uuid, int) to anon, authenticated;
@@ -7183,6 +7484,7 @@ declare
   v_sparkle public.characters%rowtype;
   v_slot int;
 begin
+  if to_regclass('public.storage_properties') is not null then return; end if;
   select * into v_sparkle
   from public.characters
   where lower(trim(name)) = 'sparkle'
@@ -7285,48 +7587,18 @@ as $$
 $$;
 
 create or replace function public.character_battle_attribute(p_character_id uuid, p_attribute_key text)
-returns int
-language sql
-stable
-set search_path = public
-as $$
-  select greatest(0, coalesce((
-    select public.bestiary_stat_number(c.attributes, array[p_attribute_key])
-      + coalesce((
-        select sum(public.bestiary_stat_number(i.modifiers, array[p_attribute_key]))
-        from public.inventory_items i
-        where i.character_id = c.id and i.loadout_slot is not null
-      ), 0)
-    from public.characters c
-    where c.id = p_character_id
-  ), 0))
+returns int language sql stable set search_path = public as $$
+  select coalesce((select (public.character_effective_stats(c)->>p_attribute_key)::int
+    from public.characters c where c.id = p_character_id), 0)
 $$;
 
 create or replace function public.character_battle_resource_max(p_character_id uuid, p_resource text)
-returns int
-language sql
-stable
-set search_path = public
-as $$
-  select greatest(0, coalesce((
-    select case when p_resource = 'mana' then c.max_mana else c.max_hp end
-      + coalesce((
-        select sum(public.bestiary_stat_number(
-          i.modifiers,
-          case when p_resource = 'mana'
-            then array['mana', 'maxMana', 'max_mana']
-            else array['health', 'hp', 'maxHp', 'max_hp']
-          end
-        ))
-        from public.inventory_items i
-        where i.character_id = c.id and i.loadout_slot is not null
-      ), 0)
-    from public.characters c
-    where c.id = p_character_id
-  ), 0))
+returns int language sql stable set search_path = public as $$
+  select public.character_battle_attribute(p_character_id, case when p_resource='mana' then 'mana' else 'health' end)
 $$;
 
-create or replace function public.combatant_statuses_to_json(p_combatant public.combatants)
+drop function if exists public.combatant_statuses_to_json(public.combatants);
+create or replace function public.combatant_statuses_to_json(p_statuses jsonb, p_stats jsonb)
 returns jsonb
 language plpgsql
 stable
@@ -7334,8 +7606,8 @@ set search_path = public
 as $$
 declare
   v_statuses jsonb := '[]'::jsonb;
-  v_recovery int := public.character_battle_attribute(p_combatant.character_id, 'recovery');
-  v_mana_regen int := public.character_battle_attribute(p_combatant.character_id, 'mana_regen');
+  v_recovery int := greatest(0, (p_stats->>'recovery')::int);
+  v_mana_regen int := greatest(0, (p_stats->>'mana_regen')::int);
 begin
   if v_recovery > 0 then
     v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
@@ -7349,7 +7621,7 @@ begin
       'kind', 'permanent', 'duration', null, 'amount', v_mana_regen
     ));
   end if;
-  return v_statuses || coalesce(p_combatant.statuses, '[]'::jsonb);
+  return v_statuses || coalesce(p_statuses, '[]'::jsonb);
 end;
 $$;
 
@@ -7358,17 +7630,20 @@ returns jsonb
 language sql
 stable
 as $$
+  with stats as materialized (
+    select (select public.character_effective_stats(c) from public.characters c where c.id=p_combatant.character_id) as value
+  )
   select jsonb_build_object(
     'id', p_combatant.id,
     'battleId', p_combatant.battle_id,
     'characterId', p_combatant.character_id,
     'x', p_combatant.x,
     'y', p_combatant.y,
-    'currentHp', p_combatant.current_hp,
-    'currentMana', p_combatant.current_mana,
+    'currentHp', least(p_combatant.current_hp, (stats.value->>'health')::int),
+    'currentMana', least(p_combatant.current_mana, (stats.value->>'mana')::int),
     'initiative', p_combatant.initiative,
-    'statuses', public.combatant_statuses_to_json(p_combatant)
-  )
+    'statuses', public.combatant_statuses_to_json(p_combatant.statuses,stats.value)
+  ) from stats
 $$;
 
 create or replace function public.battle_terrain_record_to_json(p_terrain public.battle_terrain)
@@ -7648,10 +7923,12 @@ begin
           where effect->>'key' in ('burning', 'bleeding') and coalesce((effect->>'duration')::int, 0) > 0
         )
         then current_hp
-      when v_patch ? 'currentHp' then greatest(0, (v_patch->>'currentHp')::int)
+      when v_patch ? 'currentHp' then greatest(0, least((v_patch->>'currentHp')::int,
+        public.character_battle_resource_max(v_combatant.character_id,'health')))
       else current_hp
     end,
-    current_mana = case when v_patch ? 'currentMana' then greatest(0, (v_patch->>'currentMana')::int) else current_mana end,
+    current_mana = case when v_patch ? 'currentMana' then greatest(0, least((v_patch->>'currentMana')::int,
+      public.character_battle_resource_max(v_combatant.character_id,'mana'))) else current_mana end,
     initiative = v_initiative
   where id = p_combatant_id
   returning * into v_combatant;
@@ -7689,6 +7966,7 @@ declare
   v_status_key text := lower(trim(coalesce(p_status_key, '')));
   v_statuses jsonb;
   v_damage int := 0;
+  v_equipment_stats jsonb;
   v_status_name text;
   v_status_kind text;
   v_recovery int := 0;
@@ -7767,10 +8045,11 @@ begin
     into v_statuses
     from jsonb_array_elements(v_statuses) with ordinality as entries(effect, ordinality);
   elsif v_action = 'start-turn' then
-    v_recovery := public.character_battle_attribute(v_combatant.character_id, 'recovery');
-    v_mana_regen := public.character_battle_attribute(v_combatant.character_id, 'mana_regen');
-    v_max_hp := public.character_battle_resource_max(v_combatant.character_id, 'health');
-    v_max_mana := public.character_battle_resource_max(v_combatant.character_id, 'mana');
+    select public.character_effective_stats(c) into v_equipment_stats from public.characters c where c.id=v_combatant.character_id;
+    v_recovery := greatest(0,(v_equipment_stats->>'recovery')::int);
+    v_mana_regen := greatest(0,(v_equipment_stats->>'mana_regen')::int);
+    v_max_hp := (v_equipment_stats->>'health')::int;
+    v_max_mana := (v_equipment_stats->>'mana')::int;
     v_healing_blocked := exists (
       select 1 from jsonb_array_elements(v_statuses) effect
       where effect->>'key' in ('burning', 'bleeding')
@@ -7778,9 +8057,9 @@ begin
     );
     v_health_gain := case
       when v_healing_blocked then 0
-      else greatest(0, least(greatest(v_combatant.current_hp, v_max_hp), v_combatant.current_hp + v_recovery * 5) - v_combatant.current_hp)
+      else greatest(0, least(v_max_hp - v_combatant.current_hp, v_recovery::bigint * 5))
     end;
-    v_mana_gain := greatest(0, least(greatest(v_combatant.current_mana, v_max_mana), v_combatant.current_mana + v_mana_regen * 5) - v_combatant.current_mana);
+    v_mana_gain := greatest(0, least(v_max_mana - v_combatant.current_mana, v_mana_regen::bigint * 5));
 
     select
       count(*) filter (where effect->>'key' = 'poison')::int * 5
@@ -7810,10 +8089,10 @@ begin
   update public.combatants
   set statuses = v_statuses,
       current_hp = case when v_action = 'start-turn'
-        then greatest(0, current_hp + v_health_gain - v_damage)
+        then greatest(0, least(current_hp,v_max_hp) + v_health_gain - v_damage)
         else current_hp end,
       current_mana = case when v_action = 'start-turn'
-        then current_mana + v_mana_gain
+        then least(current_mana,v_max_mana) + v_mana_gain
         else current_mana end
   where id = p_combatant_id
   returning * into v_combatant;
@@ -8229,10 +8508,10 @@ end;
 $$;
 
 grant execute on function public.battle_record_to_json(public.battles) to anon, authenticated;
-grant execute on function public.character_battle_attribute(uuid, text) to anon, authenticated;
-grant execute on function public.character_battle_resource_max(uuid, text) to anon, authenticated;
-grant execute on function public.combatant_statuses_to_json(public.combatants) to anon, authenticated;
-grant execute on function public.combatant_record_to_json(public.combatants) to anon, authenticated;
+revoke execute on function public.character_battle_attribute(uuid, text),
+  public.character_battle_resource_max(uuid, text) from public, anon, authenticated;
+revoke execute on function public.combatant_statuses_to_json(jsonb,jsonb),
+  public.combatant_record_to_json(public.combatants) from public, anon, authenticated;
 grant execute on function public.battle_terrain_record_to_json(public.battle_terrain) to anon, authenticated;
 grant execute on function public.battle_tile_paint_record_to_json(public.battle_tile_paint) to anon, authenticated;
 grant execute on function public.get_battle_room(text) to anon, authenticated;
@@ -8286,6 +8565,13 @@ create table if not exists public.shop_vendors (
   updated_at timestamptz not null default now()
 );
 
+alter table public.shop_vendors
+  add column if not exists blueprint_type text not null default 'market',
+  add column if not exists npc_name text not null default 'Shopkeeper',
+  add column if not exists payout_character_id uuid references public.characters(id) on delete set null,
+  add column if not exists is_custom boolean not null default false,
+  add column if not exists boarding_fee_coin int not null default 0 check (boarding_fee_coin >= 0);
+
 create table if not exists public.market_products (
   id uuid primary key default gen_random_uuid(),
   vendor_id uuid not null references public.shop_vendors(id) on delete cascade,
@@ -8299,6 +8585,8 @@ create table if not exists public.market_products (
   currency_system_key text not null default 'calostrynn' check (currency_system_key in ('calostrynn', 'common')),
   stock_quantity numeric(12,1) check (stock_quantity is null or stock_quantity >= 0),
   catalog_item_key text,
+  stocked_catalog_item_id uuid references public.item_catalog(id) on delete restrict,
+  stocked_independent boolean not null default false,
   shop_section text not null default 'Wares',
   quantity_step numeric(12,1) not null default 1 check (quantity_step in (0.5, 1)),
   product_kind text not null default 'item',
@@ -8365,6 +8653,8 @@ $$;
 
 alter table public.market_products
   add column if not exists catalog_item_key text,
+  add column if not exists stocked_catalog_item_id uuid references public.item_catalog(id) on delete restrict,
+  add column if not exists stocked_independent boolean not null default false,
   add column if not exists item_display_name text,
   add column if not exists shop_section text not null default 'Wares',
   add column if not exists currency_system_key text not null default 'calostrynn',
@@ -8440,6 +8730,7 @@ where product_kind = 'document'
 update public.inventory_items
 set item_type = 'book'
 where item_type = 'quest'
+  and item_catalog_id is null and not is_independent_item
   and exists (
     select 1
     from public.market_products p
@@ -8487,14 +8778,6 @@ alter table public.shop_sections
 alter table public.shop_sections
   drop constraint if exists shop_sections_section_type_check,
   add constraint shop_sections_section_type_check check (section_type in ('standard', 'sale', 'rent', 'holding'));
-
-create table if not exists public.app_data_repairs (
-  repair_key text primary key,
-  applied_at timestamptz not null default now()
-);
-
-alter table public.app_data_repairs enable row level security;
-revoke all on public.app_data_repairs from anon, authenticated;
 
 create or replace function public.safe_slug(p_value text)
 returns text
@@ -8826,11 +9109,6 @@ delete from public.market_products p
 using forge_recipe_duplicates d
 where p.id = d.id;
 
-create table if not exists public.app_data_repairs (
-  repair_key text primary key,
-  applied_at timestamptz not null default now()
-);
-
 with repair as (
   insert into public.app_data_repairs (repair_key)
   values ('forge-scale-live-stock-preservation-2026-08-01')
@@ -9139,11 +9417,14 @@ as $$
     'id', p_product.id,
     'vendorId', p_product.vendor_id,
     'key', p_product.product_key,
-    'name', p_product.item_name,
+    'name', coalesce(c.item_name, p_product.item_name),
     'displayName', p_product.item_display_name,
-    'description', p_product.description,
+    'description', coalesce(nullif(p_product.description, ''), c.notes, ''),
     'type', p_product.item_type,
-    'rarity', p_product.rarity,
+    'rarity', coalesce(c.rarity, p_product.rarity),
+    'modifiers', public.equipment_flat_totals(c.default_modifiers, bundle.value),
+    'effects', coalesce(c.default_modifiers->'effects','[]'::jsonb) || coalesce(bundle.value->'effects','[]'::jsonb),
+    'abilities', coalesce(c.default_modifiers->'abilities','[]'::jsonb) || coalesce(bundle.value->'abilities','[]'::jsonb),
     'priceCoin', p_product.price_coin,
     'currencySystemKey', p_product.currency_system_key,
     'stockQuantity', p_product.stock_quantity,
@@ -9166,6 +9447,13 @@ as $$
     'boardedAt', p_product.boarded_at,
     'available', p_product.is_available
   )
+  from (select 1) anchor
+  left join public.item_catalog c on c.id = p_product.stocked_catalog_item_id
+  left join public.item_catalog template on c.id is null and not p_product.stocked_independent
+    and template.item_key=coalesce(nullif(p_product.catalog_item_key,''),public.catalog_key_for_name(p_product.item_name))
+  cross join lateral (select case
+    when p_product.item_modifiers='{}'::jsonb and template.id is not null then template.default_modifiers
+    else p_product.item_modifiers end as value) bundle
 $$;
 
 
@@ -9418,13 +9706,6 @@ as $$
     else 'sale'
   end)
 $$;
-
-alter table public.shop_vendors
-add column if not exists npc_name text not null default 'Shopkeeper',
-add column if not exists blueprint_type text not null default 'market',
-add column if not exists payout_character_id uuid references public.characters(id) on delete set null,
-add column if not exists is_custom boolean not null default false,
-add column if not exists boarding_fee_coin int not null default 0 check (boarding_fee_coin >= 0);
 
 alter table public.shop_vendors
   drop constraint if exists shop_vendors_blueprint_type_check,
@@ -9754,6 +10035,9 @@ declare
   v_rune_name text;
   v_spell_book_form int := 1;
   v_privileged_buyer boolean := false;
+  v_placed_pet jsonb;
+  v_new_catalog_copy boolean := false;
+  v_defaults jsonb;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
   if v_profile.id is null then
@@ -9772,11 +10056,32 @@ begin
 
   select * into v_catalog
   from public.item_catalog
-  where item_key = coalesce(nullif(v_product.catalog_item_key, ''), public.catalog_key_for_name(v_product.item_name))
+  where v_product.stocked_catalog_item_id is null and not v_product.stocked_independent
+    and item_key = coalesce(nullif(v_product.catalog_item_key, ''), public.catalog_key_for_name(v_product.item_name))
   limit 1;
 
+  v_new_catalog_copy := v_product.product_kind='item' and v_catalog.id is not null
+    and v_product.catalog_item_key=v_catalog.item_key
+    and v_catalog.default_modifiers ?| array['legendaryWeapon','grantDefaults','abilities'];
+  if v_new_catalog_copy then
+    if not v_catalog.is_active then raise exception 'That catalog item is archived.'; end if;
+    v_product.stocked_catalog_item_id := v_catalog.id;
+    v_product.item_type := v_catalog.item_type;
+    v_product.rarity := v_catalog.rarity;
+    v_product.item_name := v_catalog.item_name;
+    v_product.description := '';
+  end if;
   v_item_name := public.normalize_item_name(v_product.item_name);
-  v_quantity := public.assert_valid_item_quantity(v_item_name, v_product.item_type, v_quantity);
+  v_item.item_catalog_id := v_product.stocked_catalog_item_id;
+  v_item.is_independent_item := v_product.stocked_independent;
+  v_item.item_name := v_item_name;
+  v_item.item_type := v_product.item_type;
+  v_item.is_storage := v_product.item_is_storage or v_product.item_type='storage';
+  v_item.modifiers := v_product.item_modifiers;
+  v_quantity := public.assert_inventory_item_quantity(v_item, v_quantity);
+  if v_new_catalog_copy and v_quantity<>1 and not public.inventory_item_stack_policy(v_item) then
+    raise exception 'Purchase this item one at a time.';
+  end if;
   if v_catalog.id is not null then
     v_modifiers := v_catalog.default_modifiers;
     v_material := v_catalog.material;
@@ -9796,6 +10101,16 @@ begin
   v_potion_strength := nullif(v_product.item_potion_strength, '');
   v_potion_property := nullif(v_product.item_potion_property, '');
   v_potion_quality := nullif(v_product.item_potion_quality, '');
+  if v_new_catalog_copy then
+    v_defaults := v_catalog.default_modifiers->'grantDefaults';
+    v_modifiers := public.item_starting_enhancement_modifiers(v_defaults);
+    v_product.item_enhancement_count := jsonb_array_length(coalesce(v_defaults->'enhancements','[]'::jsonb));
+    v_enchantment := (select name from public.spell_catalog where id=(v_defaults->>'spellId')::uuid);
+    v_potion_strength := v_defaults->>'potionStrength';
+    v_potion_property := v_defaults->>'potionProperty';
+    v_potion_quality := v_defaults->>'potionQuality';
+    v_is_accessory := v_catalog.item_type='accessory';
+  end if;
   if v_product.item_type = 'potion' then
     v_potion_strength := coalesce(v_potion_strength, public.potion_strength_from_name(v_item_name));
     v_potion_property := coalesce(v_potion_property, public.potion_property_from_name(v_item_name));
@@ -9804,7 +10119,8 @@ begin
       when lower(v_item_name) = 'empty flask' then null
       else coalesce(v_potion_quality, public.potion_quality_from_name(v_item_name))
     end;
-    if v_potion_strength is not null and v_potion_property is not null then
+    if v_potion_strength is not null and v_potion_property is not null and not v_new_catalog_copy
+      and not (v_product.stocked_independent and v_modifiers ? 'itemDetails') then
       v_item_name := public.format_potion_item_name(v_potion_strength, v_potion_property, v_potion_quality);
       v_product.rarity := public.potion_rarity_for(v_potion_strength, v_potion_property);
     end if;
@@ -9991,6 +10307,7 @@ begin
       parent_item_id,
       slot_index,
       item_name,
+      display_name,
       item_description,
       item_type,
       rarity,
@@ -10004,13 +10321,16 @@ begin
       is_two_handed,
       potion_strength,
       potion_property,
-      potion_quality
+      potion_quality,
+      item_catalog_id,
+      is_independent_item
     )
     values (
       v_character.id,
       null,
       v_slot,
       v_item_name,
+      v_product.item_display_name,
       (select string_agg(page.value #>> '{}', E'\n\n--- page ---\n\n' order by page.ordinality)
         from jsonb_array_elements(public.book_plain_pages(v_product.book_data)) with ordinality page(value,ordinality)),
       'book',
@@ -10025,7 +10345,9 @@ begin
       false,
       null,
       null,
-      null
+      null,
+      v_product.stocked_catalog_item_id,
+      v_product.stocked_catalog_item_id is null
     ) returning * into v_item;
     update public.inventory_items set book_data=v_product.book_data where id=v_item.id;
 
@@ -10068,10 +10390,10 @@ begin
     perform public.set_wallet_from_currency_value(v_character.id, v_product.currency_system_key, v_wallet - v_cost);
     perform public.credit_character_wallet_value(v_vendor.payout_character_id, v_product.currency_system_key, v_cost);
     perform public.ensure_dm_testing_wallet(v_character.id);
-    perform public.place_pet_item_in_stable_for_character(
+    v_placed_pet := public.place_pet_item_in_stable_for_character(
       v_character.id,
       v_item_name,
-      null,
+      v_product.item_display_name,
       coalesce(v_product.description, ''),
       v_product.rarity,
       1,
@@ -10083,6 +10405,12 @@ begin
       v_product.item_enhancement_count,
       v_is_two_handed
     );
+    if v_product.stocked_catalog_item_id is not null or v_product.stocked_independent then
+      update public.inventory_items set item_catalog_id=v_product.stocked_catalog_item_id,
+        is_independent_item=v_product.stocked_independent
+      where id=(v_placed_pet->>'id')::uuid;
+      if not found then raise exception 'Animal placement could not be verified.'; end if;
+    end if;
 
     if v_product.stock_quantity is not null and v_stable_section_type <> 'rent' then
       update public.market_products
@@ -10116,6 +10444,7 @@ begin
       parent_item_id,
       slot_index,
       item_name,
+      display_name,
       item_description,
       item_type,
       rarity,
@@ -10133,13 +10462,16 @@ begin
       potion_strength,
       potion_property,
       potion_quality,
-      spell_book_form
+      spell_book_form,
+      item_catalog_id,
+      is_independent_item
     )
     values (
       v_character.id,
       null,
       v_storage_slot,
       v_item_name,
+      v_product.item_display_name,
       left(trim(coalesce(v_product.description, '')), 1500),
       v_product.item_type,
       v_product.rarity,
@@ -10157,7 +10489,9 @@ begin
       v_potion_strength,
       v_potion_property,
       v_potion_quality,
-      v_spell_book_form
+      v_spell_book_form,
+      v_product.stocked_catalog_item_id,
+      v_product.stocked_independent
     )
     returning * into v_storage_item;
 
@@ -10171,9 +10505,13 @@ begin
   where i.character_id = v_character.id
     and i.parent_item_id is null
     and i.loadout_slot is null
-    and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_item_name))
+    and i.item_catalog_id is not distinct from v_product.stocked_catalog_item_id
+    and i.is_independent_item = v_product.stocked_independent
+    and (i.item_catalog_id is null and not i.is_independent_item or public.inventory_item_stack_policy(i))
+    and (i.item_catalog_id is not null or lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(v_item_name)))
     and public.normalize_item_type(i.item_type) = public.normalize_item_type(v_product.item_type)
-    and i.rarity = v_product.rarity
+    and (i.item_catalog_id is not null or i.rarity = v_product.rarity)
+    and coalesce(i.display_name, '') = coalesce(v_product.item_display_name, '')
     and coalesce(i.item_description, '') = left(trim(coalesce(v_product.description, '')), 1500)
     and coalesce(i.enchantment, '') = coalesce(v_enchantment, '')
     and coalesce(i.rune_name, '') = coalesce(v_rune_name, '')
@@ -10206,6 +10544,7 @@ begin
       parent_item_id,
       slot_index,
       item_name,
+      display_name,
       item_description,
       item_type,
       rarity,
@@ -10222,13 +10561,16 @@ begin
       potion_strength,
       potion_property,
       potion_quality,
-      spell_book_form
+      spell_book_form,
+      item_catalog_id,
+      is_independent_item
     )
     values (
       v_character.id,
       null,
       v_slot,
       v_item_name,
+      v_product.item_display_name,
       left(trim(coalesce(v_product.description, '')), 1500),
       v_product.item_type,
       v_product.rarity,
@@ -10245,7 +10587,9 @@ begin
       v_potion_strength,
       v_potion_property,
       v_potion_quality,
-      v_spell_book_form
+      v_spell_book_form,
+      v_product.stocked_catalog_item_id,
+      v_product.stocked_independent
     )
     returning * into v_item;
   end if;
@@ -11060,6 +11404,9 @@ language sql
 stable
 as $$
   select p_recipe.is_active
+    and not p_item.is_independent_item
+    and (p_item.item_catalog_id is null or exists (
+      select 1 from public.item_catalog c where c.id = p_item.item_catalog_id and c.item_key = p_recipe.recipe_key))
     and (
       lower(public.normalize_item_name(p_recipe.item_name)) = lower(public.normalize_item_name(p_item.item_name))
       or lower(public.normalize_item_name(p_recipe.item_name)) = lower(public.normalize_item_name(concat_ws(' ', nullif(p_item.material, ''), p_item.item_name)))
@@ -11079,6 +11426,7 @@ $$;
 
 do $$
 begin
+  if exists (select 1 from public.app_data_repairs where repair_key = 'item-catalog-core-seed-v1') then return; end if;
   perform public.upsert_item_catalog_entry('Steel Scale', 'material', 'Uncommon', 'Material Scales', array['Forge scale']::text[], 0.5, true, '{}'::jsonb, 'Steel', false, 0, 'A half-step compatible steel material scale.', true, 3000);
   perform public.upsert_item_catalog_entry('Mythril Scale', 'material', 'Rare', 'Material Scales', array['Forge scale']::text[], 0.5, true, '{}'::jsonb, 'Mythril', false, 0, 'A half-step compatible mythril material scale.', true, 3010);
   perform public.upsert_item_catalog_entry('Vaylium Scale', 'material', 'Epic', 'Material Scales', array['Forge scale']::text[], 0.5, true, '{}'::jsonb, 'Vaylium', false, 0, 'A half-step compatible vaylium material scale.', true, 3020);
@@ -11699,6 +12047,7 @@ begin
   where i.character_id = p_character_id
     and i.loadout_slot is null
     and i.is_storage = false
+    and i.item_catalog_id is null and not i.is_independent_item
     and lower(public.normalize_item_name(i.item_name)) = lower(public.normalize_item_name(p_item_name))
     and public.normalize_item_type(i.item_type) = public.normalize_item_type(p_item_type)
     and i.rarity = p_rarity
@@ -12709,7 +13058,7 @@ begin
 
   if lower(coalesce(p_action, '')) = 'enhance' then
     if v_target.item_type = 'armor' then raise exception 'Armor enhancement belongs at the armory.'; end if;
-    if not public.item_catalog_can_be_enhanced(v_target.item_name, v_target.item_type, v_target.material) then raise exception 'That item is not marked enhanceable.'; end if;
+    if not public.inventory_item_forge_allowed(v_target,false) then raise exception 'That item is not marked enhanceable.'; end if;
     if v_target.enchantment is not null then raise exception 'An enchanted item cannot be enhanced.'; end if;
     if v_target.enhancement_count >= 3 then raise exception 'That item already has three enhancements.'; end if;
     if v_key not in ('strength', 'accuracy', 'intelligence', 'vitality', 'recovery', 'mana_regen', 'charisma', 'wisdom_cunning', 'perception', 'alchemy', 'stealth', 'agility') then
@@ -12728,7 +13077,7 @@ begin
   end if;
 
   if lower(coalesce(p_action, '')) = 'enchant' then
-    if not public.item_catalog_can_be_enchanted(v_target.item_name, v_target.item_type, v_target.material) then raise exception 'That item is not marked enchantable.'; end if;
+    if not public.inventory_item_forge_allowed(v_target,true) then raise exception 'That item is not marked enchantable.'; end if;
     if v_target.enchantment is not null then raise exception 'That weapon is already enchanted.'; end if;
     if v_target.enhancement_count > 0 then raise exception 'An enhanced weapon cannot be enchanted.'; end if;
     v_required_runes := case when lower(v_character.class_key) = 'talismanist' or lower(v_character.class_name) = 'talismanist' then 3 else 5 end;
@@ -12904,7 +13253,7 @@ begin
 
     if v_target.id is null then raise exception 'Choose an eligible armor.'; end if;
     if v_target.item_type <> 'armor' then raise exception 'Armory enhancement is for armor.'; end if;
-    if not public.item_catalog_can_be_enhanced(v_target.item_name, v_target.item_type, v_target.material) then raise exception 'That armor is not marked enhanceable.'; end if;
+    if not public.inventory_item_forge_allowed(v_target,false) then raise exception 'That armor is not marked enhanceable.'; end if;
     if v_target.enchantment is not null then raise exception 'An enchanted item cannot be enhanced.'; end if;
     if v_target.enhancement_count >= 3 then raise exception 'That armor already has three enhancements.'; end if;
 
@@ -13338,7 +13687,7 @@ begin
   end if;
 
   v_d20 := floor(random() * 20)::int + 1;
-  v_alchemy := coalesce((v_character.attributes->>'alchemy')::int, 0);
+  v_alchemy := public.character_battle_attribute(v_character.id, 'alchemy');
   v_total := v_d20 + v_alchemy + v_catalyst_bonus;
   v_success := v_d20 <> 1 and v_total > 5;
 
@@ -13363,6 +13712,7 @@ begin
     where character_id = v_character.id
       and loadout_slot is null
       and is_storage = false
+      and item_catalog_id is null and not is_independent_item
       and item_name = v_item_name
       and item_type = 'potion'
       and rarity = v_rarity
@@ -13418,6 +13768,7 @@ declare
   v_amount int := 0;
   v_current int;
   v_new_value int;
+  v_resource_max int;
   v_active_combatant public.combatants%rowtype;
   v_flask_stack public.inventory_items%rowtype;
   v_flask_slot int;
@@ -13454,16 +13805,18 @@ begin
       raise exception 'Healing cannot take effect while this character is burning or bleeding.';
     end if;
     v_effect := 'health';
+    v_resource_max := public.character_battle_resource_max(v_character.id, v_effect);
     v_current := coalesce(v_active_combatant.current_hp, v_character.current_hp);
-    if v_current >= v_character.max_hp then raise exception 'Health is already full.'; end if;
-    v_amount := case v_strength when 'Lesser' then 20 when 'Greater' then 50 when 'Greatest' then v_character.max_hp else 0 end;
-    v_new_value := least(v_character.max_hp, v_current + v_amount);
+    if v_current >= v_resource_max then raise exception 'Health is already full.'; end if;
+    v_amount := case v_strength when 'Lesser' then 20 when 'Greater' then 50 when 'Greatest' then v_resource_max else 0 end;
+    v_new_value := least(v_resource_max, v_current + v_amount);
   elsif v_property = 'Mana Regen' then
     v_effect := 'mana';
+    v_resource_max := public.character_battle_resource_max(v_character.id, v_effect);
     v_current := coalesce(v_active_combatant.current_mana, v_character.current_mana);
-    if v_current >= v_character.max_mana then raise exception 'Mana is already full.'; end if;
-    v_amount := case v_strength when 'Lesser' then 15 when 'Greater' then 40 when 'Greatest' then v_character.max_mana else 0 end;
-    v_new_value := least(v_character.max_mana, v_current + v_amount);
+    if v_current >= v_resource_max then raise exception 'Mana is already full.'; end if;
+    v_amount := case v_strength when 'Lesser' then 15 when 'Greater' then 40 when 'Greatest' then v_resource_max else 0 end;
+    v_new_value := least(v_resource_max, v_current + v_amount);
   end if;
 
   select * into v_flask_stack
@@ -13471,6 +13824,7 @@ begin
   where character_id = v_character.id
     and loadout_slot is null
     and is_storage = false
+    and item_catalog_id is null and not is_independent_item
     and lower(public.normalize_item_name(item_name)) = 'empty flask'
   order by parent_item_id nulls first, slot_index, created_at
   limit 1;
@@ -13557,29 +13911,30 @@ grant execute on function public.wallet_total_coin(uuid) to anon, authenticated;
 grant execute on function public.wallet_total_currency(uuid, text) to anon, authenticated;
 grant execute on function public.set_wallet_from_coin_value(uuid, int) to anon, authenticated;
 grant execute on function public.set_wallet_from_currency_value(uuid, text, int) to anon, authenticated;
-grant execute on function public.credit_character_wallet_value(uuid, text, int) to anon, authenticated;
+revoke execute on function public.credit_character_wallet_value(uuid, text, int) from public, anon, authenticated;
 grant execute on function public.ensure_dm_testing_wallet(uuid) to anon, authenticated;
 grant execute on function public.get_discovered_cities(text) to anon, authenticated;
 grant execute on function public.purchase_market_product(text, uuid, uuid, numeric, text) to anon, authenticated;
 grant execute on function public.update_city_access(text, text, jsonb) to anon, authenticated;
 grant execute on function public.update_market_product(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.forge_material_modifiers(text, text) to anon, authenticated;
-grant execute on function public.upsert_dragon_scale_fragment(text, text, text, int) to anon, authenticated;
-grant execute on function public.upsert_material_conversion_recipe(text, text, text, text, text, text, numeric, int) to anon, authenticated;
+revoke execute on function public.upsert_dragon_scale_fragment(text, text, text, int) from public, anon, authenticated;
+revoke execute on function public.upsert_material_conversion_recipe(text, text, text, text, text, text, numeric, int) from public, anon, authenticated;
+revoke execute on function public.upsert_item_catalog_entry(text,text,text,text,text[],numeric,boolean,jsonb,text,boolean,int,text,boolean,int,boolean,boolean) from public, anon, authenticated;
 grant execute on function public.material_conversion_recipe_to_json(public.material_conversion_recipes) to anon, authenticated;
 grant execute on function public.material_conversion_recipe_matches_item(public.material_conversion_recipes, public.inventory_items) to anon, authenticated;
 grant execute on function public.material_conversion_two_handed(text, text) to anon, authenticated;
-grant execute on function public.grant_material_conversion_item(uuid, text, text, public.item_rarity, numeric, text, jsonb, boolean) to anon, authenticated;
+revoke execute on function public.grant_material_conversion_item(uuid, text, text, public.item_rarity, numeric, text, jsonb, boolean) from public, anon, authenticated;
 grant execute on function public.jursh_conversion_item_has_extras(public.inventory_items, public.material_conversion_recipes) to anon, authenticated;
 grant execute on function public.is_jursh_conversion_character(public.characters) to anon, authenticated;
 grant execute on function public.assert_jursh_conversion_access(public.profiles, uuid) to anon, authenticated;
 grant execute on function public.dragon_scale_fragment_names() to anon, authenticated;
 grant execute on function public.dragon_scale_fragment_matches(text) to anon, authenticated;
-grant execute on function public.consume_accessible_dragon_scale_fragments(uuid, text, numeric) to anon, authenticated;
-grant execute on function public.consume_dragon_scale_fragment_selections(uuid, text, jsonb, numeric) to anon, authenticated;
+revoke execute on function public.consume_accessible_dragon_scale_fragments(uuid, text, numeric) from public, anon, authenticated;
+revoke execute on function public.consume_dragon_scale_fragment_selections(uuid, text, jsonb, numeric) from public, anon, authenticated;
 grant execute on function public.get_jursh_conversion_state(text, uuid) to anon, authenticated;
 grant execute on function public.convert_jursh_item_to_scales(text, uuid, uuid, boolean, numeric) to anon, authenticated;
-grant execute on function public.consume_jursh_scale_by_name(uuid, text, numeric) to anon, authenticated;
+revoke execute on function public.consume_jursh_scale_by_name(uuid, text, numeric) from public, anon, authenticated;
 grant execute on function public.convert_jursh_scales_to_item(text, uuid, text) to anon, authenticated;
 grant execute on function public.convert_jursh_selected_scales_to_item(text, uuid, text, jsonb) to anon, authenticated;
 grant execute on function public.forge_dragonscale_scale_from_dragon_scales(text, uuid, text, jsonb) to anon, authenticated;
@@ -13591,15 +13946,15 @@ grant execute on function public.characters_share_location(public.characters, pu
 grant execute on function public.crafting_house_is_accessible(uuid, text) to anon, authenticated;
 grant execute on function public.house_item_quantity_by_name(uuid, text, text) to anon, authenticated;
 grant execute on function public.accessible_item_quantity_by_name(uuid, text, text) to anon, authenticated;
-grant execute on function public.consume_crafting_item_by_name(uuid, text, numeric, text) to anon, authenticated;
+revoke execute on function public.consume_crafting_item_by_name(uuid, text, numeric, text) from public, anon, authenticated;
 grant execute on function public.update_player_house(text, uuid, jsonb) to anon, authenticated;
 grant execute on function public.delete_player_house(text, uuid) to anon, authenticated;
 grant execute on function public.set_player_house_permissions(text, uuid, jsonb) to anon, authenticated;
-grant execute on function public.consume_forge_materials(uuid, uuid, numeric, int, text, text) to anon, authenticated;
+revoke execute on function public.consume_forge_materials(uuid, uuid, numeric, int, text, text) from public, anon, authenticated;
 grant execute on function public.run_blacksmith_action(text, uuid, text, text, uuid, uuid, uuid, text, int, jsonb, text, text) to anon, authenticated;
 grant execute on function public.run_armory_action(text, uuid, text, text, uuid, uuid, uuid, text, jsonb, text, text) to anon, authenticated;
 grant execute on function public.crafting_selection_item(uuid, text, uuid, text) to anon, authenticated;
-grant execute on function public.consume_crafting_selection(uuid, text, uuid, numeric, text) to anon, authenticated;
+revoke execute on function public.consume_crafting_selection(uuid, text, uuid, numeric, text) from public, anon, authenticated;
 grant execute on function public.brewery_available_items(uuid, text) to anon, authenticated;
 grant execute on function public.get_brewery_state(text, uuid, text) to anon, authenticated;
 grant execute on function public.brew_potion(text, uuid, text, text, jsonb, jsonb, jsonb, text) to anon, authenticated;
@@ -13638,10 +13993,9 @@ where product_key = 'blacksmith-dragonscale-scale'
   and description like '%+5 Magic Resist for shields%'
   and not exists (select 1 from public.app_data_repairs where repair_key = 'calostrynn-shop-defaults-preexisting-2026-08-24');
 
-update public.item_catalog
-set item_name = 'Mountain Rune',
-    item_key = 'mountain-rune'
-where lower(item_name) = 'mountian rune';
+do $$
+begin
+if exists (select 1 from public.app_data_repairs where repair_key = 'item-catalog-core-seed-v1') then return; end if;
 
 update public.item_catalog
 set item_type = 'rune',
@@ -13666,16 +14020,6 @@ set item_name = case when lower(item_name) = 'mountian rune' then 'Mountain Rune
 where lower(item_name) in ('ember rune', 'frost rune', 'lightning rune', 'earth rune', 'wind rune', 'mountain rune', 'mountian rune', 'void rune');
 
 update public.house_inventory_items
-set item_name = case when lower(item_name) = 'mountian rune' then 'Mountain Rune' else item_name end,
-    item_type = case when lower(item_name) like '%rune' then 'rune' else item_type end,
-    rarity = case
-      when lower(item_name) in ('void rune') then 'Mythical'::public.item_rarity
-      when lower(item_name) in ('ember rune', 'frost rune', 'lightning rune', 'earth rune', 'wind rune', 'mountain rune', 'mountian rune') then 'Epic'::public.item_rarity
-      else rarity
-    end
-where lower(item_name) in ('ember rune', 'frost rune', 'lightning rune', 'earth rune', 'wind rune', 'mountain rune', 'mountian rune', 'void rune');
-
-update public.loot_items
 set item_name = case when lower(item_name) = 'mountian rune' then 'Mountain Rune' else item_name end,
     item_type = case when lower(item_name) like '%rune' then 'rune' else item_type end,
     rarity = case
@@ -13738,5 +14082,9 @@ set item_type = 'armor',
     material = 'Dragonscale',
     modifiers = coalesce(modifiers, '{}'::jsonb) || jsonb_build_object('vitality', 2, 'magic_resist', 5)
 where lower(item_name) = 'dragonscale armor';
+
+insert into public.app_data_repairs (repair_key) values ('item-catalog-core-seed-v1')
+on conflict do nothing;
+end $$;
 
 

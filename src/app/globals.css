@@ -265,6 +265,7 @@ h3,
   inset: 0;
   z-index: 10050;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   overflow-y: auto;
   padding: 1rem 1rem var(--bottom-nav-space);
@@ -871,6 +872,41 @@ h3,
   animation: legendary-shimmer 9.5s ease-in-out infinite;
 }
 
+.rarity-ascendant,
+.catalog-item[data-rarity='Ascendant'] {
+  --ascendant-edge: #953132;
+  --ascendant-icon: #d68171;
+  --ascendant-label: #e5ad97;
+  --ascendant-name: #f6dfcd;
+}
+
+.rarity-ascendant {
+  border-color: var(--ascendant-edge);
+  background: linear-gradient(132deg, #57131b 0%, #6d1a23 21%, #47131a 43%, #220c11 74%, #431118 100%);
+  box-shadow: inset 0 1px 0 #cd615744, inset 0 0 0 1px #a6272733;
+}
+
+.rarity-ascendant .inventory-slot-icon,
+.rarity-ascendant .ascendant-accent,
+.catalog-item[data-rarity='Ascendant'] .catalog-item-icon {
+  color: var(--ascendant-icon);
+  filter: drop-shadow(0 1px 2px #410d15);
+}
+
+.rarity-ascendant :is(.inventory-item-name, .item-rarity-name),
+.catalog-item[data-rarity='Ascendant'] .item-rarity-name {
+  color: var(--ascendant-name);
+}
+
+.rarity-ascendant .item-rarity-label,
+.catalog-item[data-rarity='Ascendant'] .item-rarity-label {
+  color: var(--ascendant-label);
+}
+
+.item-catalog-search .field {
+  padding-inline-start: 2.25rem;
+}
+
 .rarity-mythical {
   border-color: #e46bff;
   background: linear-gradient(135deg, rgba(98, 37, 94, .82), rgba(34, 73, 91, .84), rgba(91, 57, 22, .82), rgba(67, 31, 81, .84));
@@ -1049,6 +1085,7 @@ h3,
 .catalog-item[data-rarity='Rare'] { border-left-color: #70baff; }
 .catalog-item[data-rarity='Epic'] { border-left-color: #c68cff; }
 .catalog-item[data-rarity='Legendary'] { border-left-color: #ffd166; }
+.catalog-item[data-rarity='Ascendant'] { border-left-color: var(--ascendant-edge); }
 .catalog-item[data-rarity='Mythical'] { border-left-color: #e46bff; }
 
 .catalog-item-inner {

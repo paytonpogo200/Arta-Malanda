@@ -23,7 +23,7 @@ export type LootRollPayload = {
   };
 };
 
-export const LOOT_RARITIES: ItemRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Mythical'];
+export const LOOT_RARITIES: ItemRarity[] = ['Common', 'Uncommon', 'Rare', 'Epic', 'Legendary', 'Ascendant', 'Mythical'];
 export const MULTIPLIER_RARITIES: ItemRarity[] = ['Rare', 'Epic', 'Legendary', 'Mythical'];
 
 export type WeightedLootItem = {
@@ -164,6 +164,7 @@ export function normalizeLootPool(value: unknown): LootPool {
 export function normalizeLootItem(value: unknown): LootItem {
   const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const type = normalizeItemType(source.type);
+  const rollQuantityStep=Number(source.rollQuantityStep)===0.5?0.5:1;
   return {
     id: String(source.id ?? ''),
     poolId: String(source.poolId ?? ''),
@@ -174,8 +175,9 @@ export function normalizeLootItem(value: unknown): LootItem {
     maxDifficulty: Math.max(1, numberFrom(source.maxDifficulty, 5)),
     type,
     rarity: normalizeRarity(source.rarity),
-    minQuantity: Math.max(1, numberFrom(source.minQuantity, 1)),
-    maxQuantity: Math.max(1, numberFrom(source.maxQuantity, 1)),
+    minQuantity: Math.max(rollQuantityStep, numberFrom(source.minQuantity, 1)),
+    maxQuantity: Math.max(rollQuantityStep, numberFrom(source.maxQuantity, 1)),
+    rollQuantityStep,
     weight: Math.max(0, numberFrom(source.weight, 1)),
     towerBaseOnly: Boolean(source.towerBaseOnly),
     stackable: source.stackable === undefined ? true : Boolean(source.stackable),
@@ -187,7 +189,8 @@ export function normalizeLootItem(value: unknown): LootItem {
 
 export function normalizeLootDrop(value: unknown): LootDrop {
   const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  const quantity = Math.max(1, numberFrom(source.quantity, 1));
+  const rollQuantityStep=Number(source.rollQuantityStep)===0.5?0.5:1;
+  const quantity = Math.max(rollQuantityStep, numberFrom(source.quantity, 1));
   return {
     id: String(source.id ?? crypto.randomUUID()),
     rollNumber: Math.max(1, numberFrom(source.rollNumber, 1)),
@@ -196,6 +199,7 @@ export function normalizeLootDrop(value: unknown): LootDrop {
     type: normalizeItemType(source.type),
     rarity: normalizeRarity(source.rarity),
     quantity,
+    rollQuantityStep,
     remaining: Math.max(0, numberFrom(source.remaining, quantity))
   };
 }

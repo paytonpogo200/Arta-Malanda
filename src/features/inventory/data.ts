@@ -1,10 +1,16 @@
-import type { CurrencyUnit, InventoryItem, ItemRarity, ItemType, LoadoutModifiers, LoadoutSlot, WalletBalance } from '@/lib/types';
+import type { Character, CurrencyUnit, EffectiveStats, InventoryItem, ItemType, LoadoutSlot, WalletBalance } from '@/lib/types';
+import { normalizeEffectiveStats, normalizeEquipmentEffects, normalizeFlatModifiers } from '@/features/inventory/equipmentEffects';
+import { normalizeAbilities } from '@/features/catalog/itemMetadata';
+import { normalizeItemRarity } from '@/lib/utils/rarity';
 import { readBookData } from '@/features/books/content';
 
 export type CharacterInventoryPayload = {
+  equipmentState?: InventoryEquipmentState;
   items: InventoryItem[];
   wallet: WalletBalance[];
 };
+
+export type InventoryEquipmentState = Pick<Character, 'currentHp' | 'currentMana'> & { effectiveStats: EffectiveStats };
 
 export const ITEM_TYPES: ItemType[] = ['weapon', 'armor', 'shield', 'pet', 'accessory', 'storage', 'material', 'catalyst', 'rune', 'ore', 'potion', 'food', 'plant', 'fabric', 'tool', 'book', 'quest', 'spell book', 'currency', 'misc'];
 export const LOADOUT_SLOTS: LoadoutSlot[] = ['weapon', 'armor', 'shield', 'active-pet', 'accessory-1', 'accessory-2', 'accessory-3', 'accessory-4'];
@@ -26,11 +32,6 @@ function normalizeItemType(value: unknown): ItemType {
   return ITEM_TYPES.includes(value as ItemType) ? value as ItemType : 'misc';
 }
 
-function normalizeRarity(value: unknown): ItemRarity {
-  if (value === 'Uncommon' || value === 'Rare' || value === 'Epic' || value === 'Legendary' || value === 'Mythical') return value;
-  return 'Common';
-}
-
 function normalizeLoadoutSlot(value: unknown): LoadoutSlot | null {
   return LOADOUT_SLOTS.includes(value as LoadoutSlot) ? value as LoadoutSlot : null;
 }
@@ -47,14 +48,6 @@ function normalizeCurrencyUnit(value: unknown): CurrencyUnit {
   };
 }
 
-function normalizeModifiers(value: unknown): LoadoutModifiers {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .map(([key, raw]) => [key, numberFrom(raw, NaN)] as const)
-      .filter((entry): entry is readonly [string, number] => Number.isFinite(entry[1]))
-  ) as LoadoutModifiers;
-}
 
 export function normalizeInventoryItem(value: unknown): InventoryItem {
   const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -62,6 +55,11 @@ export function normalizeInventoryItem(value: unknown): InventoryItem {
     id: String(source.id ?? ''),
     characterId: String(source.characterId ?? ''),
     propertyId: source.propertyId ? String(source.propertyId) : null,
+    catalogItemId: source.catalogItemId ? String(source.catalogItemId) : undefined,
+    independent: source.independent === true,
+    visualIcon: ITEM_TYPES.includes(source.visualIcon as ItemType) ? source.visualIcon as ItemType : undefined,
+    properties: Array.isArray(source.properties) ? source.properties.map(String) : undefined,
+    quantityStep: source.quantityStep === 0.5 || source.quantityStep === 1 ? source.quantityStep : undefined,
     parentItemId: source.parentItemId ? String(source.parentItemId) : null,
     name: String(source.name ?? 'Unknown item'),
     displayName: source.displayName ? String(source.displayName) : undefined,
@@ -69,7 +67,7 @@ export function normalizeInventoryItem(value: unknown): InventoryItem {
     bookData: readBookData(source.bookData),
     bookRevision: numberFrom(source.bookRevision),
     type: normalizeItemType(source.type),
-    rarity: normalizeRarity(source.rarity),
+    rarity: normalizeItemRarity(source.rarity),
     quantity: Math.max(0.5, numberFrom(source.quantity, 1)),
     slotIndex: Math.max(0, numberFrom(source.slotIndex, 0)),
     loadoutSlot: normalizeLoadoutSlot(source.loadoutSlot),
@@ -78,7 +76,11 @@ export function normalizeInventoryItem(value: unknown): InventoryItem {
     isStorage: Boolean(source.isStorage),
     storageActive: source.storageActive === undefined ? Boolean(source.isStorage) : Boolean(source.storageActive),
     storageCapacity: Math.max(0, numberFrom(source.storageCapacity, 0)),
-    modifiers: normalizeModifiers(source.modifiers),
+    modifiers: normalizeFlatModifiers(source.modifiers),
+    effects: normalizeEquipmentEffects(source.effects ?? (source.modifiers as Record<string, unknown> | undefined)?.effects),
+    abilities: normalizeAbilities(source.abilities),
+    legendaryWeapon: typeof source.legendaryWeapon==='boolean' ? source.legendaryWeapon : undefined,
+    category: source.category ? String(source.category) : undefined,
     enchantment: source.enchantment ? String(source.enchantment) : undefined,
     runeName: source.runeName ? String(source.runeName) : undefined,
     material: source.material ? String(source.material) : undefined,
@@ -102,7 +104,10 @@ export function normalizeInventoryItemName(name: string) {
 
 export function inventoryItemsCanStack(a: InventoryItem, b: InventoryItem) {
   if (!a.stackable || !b.stackable || a.type === 'pet' || b.type === 'pet' || a.isStorage || b.isStorage) return false;
-  return normalizeInventoryItemName(a.name) === normalizeInventoryItemName(b.name)
+  return a.catalogItemId === b.catalogItemId && Boolean(a.independent) === Boolean(b.independent)
+    && (Boolean(a.catalogItemId) || normalizeInventoryItemName(a.name) === normalizeInventoryItemName(b.name))
+    && (!(a.catalogItemId || a.independent) || (
+      a.displayName === b.displayName && (a.itemDescription ?? '') === (b.itemDescription ?? '')))
     && a.type === b.type
     && a.rarity === b.rarity
     && (a.enchantment ?? '') === (b.enchantment ?? '')
@@ -114,7 +119,12 @@ export function inventoryItemsCanStack(a: InventoryItem, b: InventoryItem) {
     && a.enhancementCount === b.enhancementCount
     && a.isTwoHanded === b.isTwoHanded
     && a.isAccessory === b.isAccessory
-    && JSON.stringify(a.modifiers) === JSON.stringify(b.modifiers);
+    && JSON.stringify(a.modifiers) === JSON.stringify(b.modifiers)
+    && JSON.stringify(a.effects ?? []) === JSON.stringify(b.effects ?? [])
+    && JSON.stringify(a.abilities ?? []) === JSON.stringify(b.abilities ?? [])
+    && a.legendaryWeapon === b.legendaryWeapon && a.visualIcon === b.visualIcon
+    && a.category === b.category && a.quantityStep === b.quantityStep
+    && JSON.stringify(a.properties ?? []) === JSON.stringify(b.properties ?? []);
 }
 
 export function itemAllowsDecimalQuantity(item: Pick<InventoryItem, 'type' | 'name'> | { type: ItemType; name: string }) {
@@ -130,8 +140,8 @@ export function itemAllowsDecimalQuantity(item: Pick<InventoryItem, 'type' | 'na
   );
 }
 
-export function quantityStepForItem(item: Pick<InventoryItem, 'type' | 'name'> | { type: ItemType; name: string }) {
-  return itemAllowsDecimalQuantity(item) ? 0.5 : 1;
+export function quantityStepForItem(item: Pick<InventoryItem, 'type' | 'name' | 'quantityStep'>) {
+  return item.quantityStep ?? (itemAllowsDecimalQuantity(item) ? 0.5 : 1);
 }
 
 export function normalizeWalletBalance(value: unknown): WalletBalance | null {
@@ -147,7 +157,10 @@ export function normalizeWalletBalance(value: unknown): WalletBalance | null {
 
 export function normalizeCharacterInventoryPayload(value: unknown): CharacterInventoryPayload {
   const source = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const equipment = source.equipmentState as Record<string, unknown> | undefined;
+  const effectiveStats = normalizeEffectiveStats(equipment?.effectiveStats);
   return {
+    equipmentState: effectiveStats ? { effectiveStats, currentHp: numberFrom(equipment?.currentHp), currentMana: numberFrom(equipment?.currentMana) } : undefined,
     items: Array.isArray(source.items) ? source.items.map(normalizeInventoryItem).filter((item) => item.id) : [],
     wallet: Array.isArray(source.wallet) ? source.wallet.map(normalizeWalletBalance).filter((entry): entry is WalletBalance => Boolean(entry)) : []
   };

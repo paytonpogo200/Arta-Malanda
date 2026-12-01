@@ -64,7 +64,7 @@ export const InventorySlot = memo(function InventorySlot({
       <span className="inventory-slot-number pointer-events-none absolute top-1.5 text-[9px] font-black text-[var(--muted)]">{slot + 1}</span>
       {item ? (
         <>
-          <span className="inventory-slot-icon mt-2 text-[var(--brass)]"><ItemIcon type={item.type} size={17} /></span>
+          <span className="inventory-slot-icon mt-2 text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={17} /></span>
           <span className={`inventory-item-name w-full rounded-xl bg-black/24 px-1.5 py-1 font-black shadow-inner ${nameClass}`}>{itemLabel}</span>
           {item.type === 'pet' && item.displayName && (
             <span className="w-full truncate text-[9px] font-black uppercase tracking-wide text-[var(--muted)]">{item.name}</span>

@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowRightLeft, Coins, Gift, Loader2, PackageOpen, PawPrint, RefreshCw, Scissors, Search, Trash2 } from 'lucide-react';
-import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
+import { ArrowRightLeft, Coins, Gift, Loader2, PackageOpen, PawPrint, Plus, RefreshCw, Scissors, Search, Trash2 } from 'lucide-react';
+import { ItemCreator } from '@/components/assets/ItemCreator';
+import { ItemInspection } from '@/components/inventory/ItemInspection';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { EMPTY_ITEM_DRAFT, ItemEditorFields, draftFromInventoryItem, itemDraftPayload, type ItemDraft } from '@/components/inventory/ItemEditorFields';
 import { InventorySlot } from '@/components/inventory/InventorySlot';
@@ -16,27 +17,19 @@ import { normalizeUpdateAssetsPayload } from '@/features/assets/data';
 import { matchesCatalogNameSearch } from '@/features/catalog/search';
 import { CURRENCY_SYSTEMS, formatCurrencyValue, normalizeCitiesPayload, normalizeCurrencySystemKey } from '@/features/cities/data';
 import type { CampaignProfile } from '@/features/characters/data';
-import { activeAttributeValue, calculateCharacterSheetStats } from '@/features/characters/stats';
+import { activeAttributeValue, characterSheetStats } from '@/features/characters/stats';
 import { normalizeHousePayload } from '@/features/houses/data';
-import { acceptsLoadoutItem, inventoryItemsCanStack, normalizeCharacterInventoryPayload, normalizeInventoryItem, normalizeInventoryItemName, quantityStepForItem } from '@/features/inventory/data';
+import { acceptsLoadoutItem, inventoryItemsCanStack, normalizeCharacterInventoryPayload, normalizeInventoryItem, normalizeInventoryItemName, quantityStepForItem, type InventoryEquipmentState } from '@/features/inventory/data';
 import { normalizeWagonPayload, type WagonActivity, type WagonStorage } from '@/features/inventory/wagons';
 import { useDragAutoScroll } from '@/hooks/useDragAutoScroll';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import {
   canApplyRune,
-  cleanModifiers,
   isPeacefulRestorationBook,
-  itemHasEnhancementVisual,
-  modifierEntries,
-  modifierText,
-  modifierToneClass,
   peacefulRestorationForm,
-  spellBookVisualClass,
-  spellForEnchantment
+  spellBookVisualClass
 } from '@/features/inventory/itemDetails';
 import { rarityClass } from '@/lib/utils/rarity';
-import { potionEffectText } from '@/lib/utils/potions';
-import { spellManaText } from '@/lib/utils/spells';
 import { signed } from '@/lib/utils/format';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type ClassTemplate, type InventoryItem, type ItemCatalogEntry, type LoadoutModifierKey, type LoadoutSlot, type ShopVendor, type Spell, type WalletBalance } from '@/lib/types';
 
@@ -76,21 +69,6 @@ function sameContainer(item: InventoryItem, parentItemId: string | null) {
 
 function isReadableBookItem(item: InventoryItem) {
   return item.type === 'book';
-}
-
-function inferStorageCapacity(itemName: string) {
-  const normalized = itemName.toLowerCase();
-  if (normalized.includes('bag of holding')) return 100;
-  if (normalized.includes('wagon home')) return 40;
-  if (normalized.includes('caged wagon')) return 3;
-  if (normalized.includes('heavy wagon')) return 60;
-  if (normalized.includes('light wagon')) return 25;
-  if (normalized.includes('heavy duffle')) return 10;
-  if (normalized.includes('light duffle')) return 6;
-  if (normalized.includes('back bag') || normalized.includes('backpack')) return 3;
-  if (normalized.includes('waist pouch') || normalized.includes('pouch')) return 1;
-  if (normalized.includes('satchel')) return 3;
-  return 6;
 }
 
 function firstOpenSlot(items: InventoryItem[], parentItemId: string | null, capacity: number) {
@@ -153,9 +131,10 @@ export function InventoryPanel({
   refreshSignal = 0,
   tradeCharacters,
   showBattleStats = false,
-  classTemplate,
+  classes = [],
   onItemsChanged,
   synchronizedItems,
+  onEquipmentState,
   onResourceChanged,
   spellBookTargets = [],
   onSpellBookUsed
@@ -168,9 +147,10 @@ export function InventoryPanel({
   profiles?: CampaignProfile[];
   viewerUserId?: string;
   showBattleStats?: boolean;
-  classTemplate?: ClassTemplate;
+  classes?: ClassTemplate[];
   onItemsChanged?: (items: InventoryItem[]) => void;
   synchronizedItems?: InventoryItem[];
+  onEquipmentState?: (state: InventoryEquipmentState) => void;
   onResourceChanged?: (patch: { currentHp?: number; currentMana?: number }) => void;
   spellBookTargets?: Character[];
   onSpellBookUsed?: (result: SpellBookUseResult) => void;
@@ -190,7 +170,9 @@ export function InventoryPanel({
   const [availableStables, setAvailableStables] = useState<ShopVendor[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState('');
-  const [addMode, setAddMode] = useState<'catalog' | 'custom'>('catalog');
+  const [wizard,setWizard] = useState<'create' | 'edit' | null>(null);
+  const [catalogItemId, setCatalogItemId] = useState('');
+  const selectedCatalogItem = catalog.find(entry => entry.id === catalogItemId);
   const [enhanceOpen, setEnhanceOpen] = useState(false);
   const [enhanceStat, setEnhanceStat] = useState<LoadoutModifierKey>('strength');
   const [houseRunes, setHouseRunes] = useState<InventoryItem[]>([]);
@@ -219,9 +201,11 @@ export function InventoryPanel({
   const [targetPreviewError, setTargetPreviewError] = useState('');
   const [giftOpen, setGiftOpen] = useState(character.giftInventoryOpen);
   const [spellBookCastModal, setSpellBookCastModal] = useState<{ item: InventoryItem; targetCharacterId: string; casterOnFire: boolean } | null>(null);
-  const [bookSpread, setBookSpread] = useState(0);
   const inventoryLoadedRef = useRef(false);
   const loadedCharacterIdRef = useRef(character.id);
+  const inventoryReadVersionRef = useRef(0);
+  const onEquipmentStateRef = useRef(onEquipmentState);
+  useEffect(() => { onEquipmentStateRef.current = onEquipmentState; }, [onEquipmentState]);
   useDragAutoScroll();
 
   const loadWagons = useCallback(async () => {
@@ -250,6 +234,8 @@ export function InventoryPanel({
   }, [canAdd, canManage, character.id]);
 
   const loadInventory = useCallback(async (showLoading = true) => {
+    const version = ++inventoryReadVersionRef.current;
+    const currentRead = () => version === inventoryReadVersionRef.current && loadedCharacterIdRef.current === character.id;
     if (showLoading) setLoading(true);
     setError('');
     try {
@@ -257,15 +243,19 @@ export function InventoryPanel({
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error ?? 'Inventory could not be loaded.');
       const normalized = normalizeCharacterInventoryPayload(payload);
+      if (!currentRead()) return;
       setItems(normalized.items);
       onItemsChanged?.(normalized.items);
+      if (normalized.equipmentState) onEquipmentStateRef.current?.(normalized.equipmentState);
       setWallet(normalized.wallet);
       setWalletDraft(Object.fromEntries(normalized.wallet.map((entry) => [entry.unit.id, entry.amount])));
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Inventory could not be loaded.');
+      if (currentRead()) setError(loadError instanceof Error ? loadError.message : 'Inventory could not be loaded.');
     } finally {
-      inventoryLoadedRef.current = true;
-      if (showLoading) setLoading(false);
+      if (currentRead()) {
+        inventoryLoadedRef.current = true;
+        setLoading(false);
+      }
     }
   }, [character.id, onItemsChanged]);
 
@@ -360,34 +350,8 @@ export function InventoryPanel({
       if (!response.ok) return;
       const normalized = normalizeUpdateAssetsPayload(payload);
       setSpells(normalized.spells.sort((a, b) => a.name.localeCompare(b.name)));
-      const uniqueByName = new Map<string, ItemCatalogEntry>();
-      const catalogSource = normalized.itemCatalog.length
-        ? normalized.itemCatalog.filter((entry) => entry.type !== 'currency' && entry.active)
-        : normalized.lootItems.filter((entry) => entry.type !== 'currency').map((entry) => ({
-          id: entry.id,
-          key: entry.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
-          name: entry.name,
-          type: entry.type,
-          rarity: entry.rarity,
-          category: entry.category,
-          properties: [],
-          quantityStep: 1,
-          stackable: true,
-          defaultModifiers: {},
-          material: '',
-          isTwoHanded: false,
-          storageCapacity: entry.type === 'storage' ? inferStorageCapacity(entry.name) : 0,
-          canBeEnhanced: false,
-          canBeEnchanted: false,
-          notes: entry.notes,
-          active: true,
-          order: 0
-        } satisfies ItemCatalogEntry));
-      for (const item of catalogSource) {
-        const key = `${item.name.toLowerCase()}|${item.rarity}|${item.type}`;
-        if (!uniqueByName.has(key)) uniqueByName.set(key, item);
-      }
-      setCatalog([...uniqueByName.values()].sort((a, b) => a.name.localeCompare(b.name)));
+      setCatalog(normalized.itemCatalog.filter(entry => entry.type !== 'currency' && entry.active)
+        .sort((a,b) => a.name.localeCompare(b.name)));
     } finally {
       setCatalogLoading(false);
     }
@@ -396,6 +360,7 @@ export function InventoryPanel({
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
+  useLiveRefresh(['assets'], loadCatalog);
 
   const mainItems = useMemo(() => items.filter((item) => sameContainer(item, null) && !isActiveStorage(item)), [items]);
   const itemByMainSlot = useMemo(() => new Map(mainItems.map((item) => [item.slotIndex, item])), [mainItems]);
@@ -408,8 +373,6 @@ export function InventoryPanel({
       : catalog;
     return source.slice(0, 80);
   }, [catalog, catalogSearch]);
-  const modalSpell = useMemo(() => modal?.item ? spellForEnchantment(spells, modal.item.enchantment) : null, [modal, spells]);
-  const modalPotionEffect = useMemo(() => modal?.item ? potionEffectText(modal.item) : '', [modal]);
   const sortedSpells = useMemo(() => [...spells].sort((a, b) => a.name.localeCompare(b.name)), [spells]);
   const availableRunes = useMemo<AvailableRune[]>(() => {
     if (!modal?.item || !canApplyRune(modal.item)) return [];
@@ -429,7 +392,7 @@ export function InventoryPanel({
   const ownTradeItems = useMemo(() => items
     .filter((item) => (!item.loadoutSlot || item.type === 'pet') && item.quantity > 0)
     .sort((a, b) => (a.slotIndex - b.slotIndex) || a.name.localeCompare(b.name)), [items]);
-  const battleStats = useMemo(() => calculateCharacterSheetStats(character, items, classTemplate), [character, classTemplate, items]);
+  const battleStats = characterSheetStats(character);
   const peacefulRestorationTargets = useMemo(() => spellBookTargets
     .filter((entry) => entry.id !== character.id && entry.kind === 'player')
     .sort((a, b) => a.name.localeCompare(b.name)), [character.id, spellBookTargets]);
@@ -450,8 +413,8 @@ export function InventoryPanel({
   const attributeRows = useMemo(() => ATTRIBUTE_KEYS.map((key) => ({
     key,
     label: ATTRIBUTE_LABELS[key],
-    value: activeAttributeValue(character, items, key)
-  })), [character, items]);
+    value: activeAttributeValue(character, key)
+  })), [character]);
 
   useEffect(() => {
     setTradeTargetId((current) => tradeTargets.some((entry) => entry.id === current) ? current : tradeTargets[0]?.id ?? '');
@@ -493,9 +456,8 @@ export function InventoryPanel({
     setDraft(item ? draftFromInventoryItem(item) : EMPTY_ITEM_DRAFT);
     setDropQuantity(item?.quantity ?? 1);
     setCatalogSearch('');
-    setAddMode(item ? 'custom' : 'catalog');
+    setCatalogItemId('');
     setEnhanceOpen(false);
-    setBookSpread(0);
     setEnhanceStat('strength');
     setNotice('');
     const step = item ? quantityStepForItem(item) : 1;
@@ -506,24 +468,8 @@ export function InventoryPanel({
   }
 
   function chooseCatalogItem(item: ItemCatalogEntry) {
-    setDraft({
-      name: item.name,
-      displayName: '',
-      itemDescription: '',
-      type: item.type,
-      rarity: item.rarity,
-      quantity: Math.max(item.quantityStep || 1, item.quantityStep || 1),
-      storageCapacity: item.type === 'storage' ? item.storageCapacity || inferStorageCapacity(item.name) : 0,
-      enchantment: '',
-      material: item.material,
-      enhancementCount: 0,
-      isTwoHanded: item.isTwoHanded,
-      isAccessory: false,
-      modifiers: cleanModifiers(item.defaultModifiers),
-      potionStrength: '',
-      potionProperty: '',
-      potionQuality: ''
-    });
+    setCatalogItemId(item.id);
+    setDraft({ ...EMPTY_ITEM_DRAFT, quantity: item.quantityStep });
   }
 
   async function requestInventoryChange(url: string, init: RequestInit) {
@@ -571,6 +517,7 @@ export function InventoryPanel({
         return next;
       });
       setModal((current) => current?.item?.id === updated.id ? { ...current, item: updated } : current);
+      if ('loadoutSlot' in patch || 'modifiers' in patch) await loadInventory(false);
     } catch (actionError) {
       setItems(previousItems);
       onItemsChanged?.(previousItems);
@@ -580,12 +527,12 @@ export function InventoryPanel({
 
   async function addItem(event: FormEvent) {
     event.preventDefault();
-    if (!modal || modal.item || !canAdd || !draft.name.trim()) return;
+    if (!modal || modal.item || !canAdd || !selectedCatalogItem) return;
     await requestInventoryChange(`/api/characters/${character.id}/inventory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...itemDraftPayload(draft),
+        catalogItemId, quantity: draft.quantity,
         parentItemId: modal.parentItemId,
         slotIndex: modal.slot
       })
@@ -599,10 +546,8 @@ export function InventoryPanel({
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        ...itemDraftPayload({
-          ...draft,
-          quantity: Math.max(quantityStepForItem(draft), draft.quantity)
-        })
+        name:draft.name,rarity:draft.rarity,
+        bookData:itemDraftPayload(draft).bookData,expectedBookRevision:draft.bookRevision ?? 0
       })
     });
   }
@@ -822,13 +767,17 @@ export function InventoryPanel({
   async function equipItem(itemId: string, loadoutSlot: LoadoutSlot | null) {
     if (!canManage) return;
     const item = items.find((entry) => entry.id === itemId);
-    if (!loadoutSlot && item?.type === 'pet') {
+    if (!item || item.loadoutSlot === loadoutSlot) return;
+    if (!loadoutSlot && item.type === 'pet') {
       await sendToHouse(item);
       return;
     }
-    const optimisticItems = loadoutSlot
-      ? items.map((item) => item.id === itemId ? { ...item, loadoutSlot, parentItemId: null } : item)
-      : items.map((item) => item.id === itemId ? { ...item, loadoutSlot: null } : item);
+    const displaced = loadoutSlot ? items.find((entry) => entry.loadoutSlot === loadoutSlot) : undefined;
+    const optimisticItems = items.map((entry) => entry.id === itemId
+      ? { ...entry, loadoutSlot, parentItemId: null }
+      : entry.id === displaced?.id
+        ? { ...entry, loadoutSlot: item.loadoutSlot, slotIndex: item.slotIndex, parentItemId: item.parentItemId }
+        : entry);
     await patchItemState(itemId, { loadoutSlot }, optimisticItems);
   }
 
@@ -1148,6 +1097,7 @@ export function InventoryPanel({
   function renderItemDraftControls() {
     return (
       <ItemEditorFields
+        classes={classes}
         draft={draft}
         spells={sortedSpells}
         quantityStep={quantityStepForItem(draft)}
@@ -1787,89 +1737,15 @@ export function InventoryPanel({
         </>
       )}
 
-      {modal && (
+      {modal && !wizard && (
         <Modal size={modal.item && isReadableBookItem(modal.item) ? 'wide' : 'default'} title={modal.item ? (modal.item.displayName || modal.item.name) : 'Add item'} onClose={() => {
           setItemActionModal(null);
           setModal(null);
-          setBookSpread(0);
         }}>
-          {error && (modal.item?.type==='book' || draft.type==='book') && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
+          {error && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
           {modal.item ? (
             <div className="space-y-3">
-              <div className={`rarity-card rounded-2xl border p-3 ${rarityClass(modal.item.rarity)} ${spellBookVisualClass(modal.item)} ${modal.item.enchantment ? 'inventory-enchanted' : ''} ${itemHasEnhancementVisual(modal.item) ? 'inventory-enhanced' : ''}`}>
-                <div className="relative z-10 flex items-start gap-3">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={modal.item.type} size={22} /></span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-lg font-black leading-5">{modal.item.displayName || modal.item.name}</p>
-                    <p className="mt-1 text-xs font-black uppercase tracking-wider text-[var(--muted)]">{modal.item.type} · {modal.item.rarity} · Quantity {modal.item.quantity}</p>
-                    {isPeacefulRestorationBook(modal.item) && (
-                      <div className="mt-3 grid gap-3">
-                        <p className={`rounded-xl border border-black/25 bg-black/20 p-3 text-xs font-black uppercase tracking-wider ${peacefulRestorationForm(modal.item) === 1 ? 'text-[#78d878]' : 'text-[#56e2c2]'}`}>
-                          Current form: Form {peacefulRestorationForm(modal.item)} - 40 Mana - inventory item
-                        </p>
-                        <div className={`${peacefulRestorationForm(modal.item) === 1 ? 'spell-book-form-one' : 'spell-book-form-two'} rounded-xl border p-3 text-sm leading-6`}>
-                          <p className="font-black">Form {peacefulRestorationForm(modal.item)}</p>
-                          <p>
-                            {peacefulRestorationForm(modal.item) === 1
-                              ? 'Heals an ally for 75 HP and restores 25 Mana. If the caster is on fire, it instead heals 20 HP and restores 10 Mana.'
-                              : 'Restores 75 Mana and heals 25 HP. This form cannot be used while the caster is on fire.'}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                    {isReadableBookItem(modal.item) && (
-                      <div className="mt-3">
-                        <BookReader
-                          title={modal.item.displayName || modal.item.name}
-                          pages={pagesFromBookContent(modal.item.itemDescription ?? '')}
-                          bookData={modal.item.bookData}
-                          author={modal.item.bookData?.author}
-                          label={`${modal.item.rarity} Book`}
-                          spreadIndex={bookSpread}
-                          onSpreadChange={setBookSpread}
-                        />
-                      </div>
-                    )}
-                    {modal.item.itemDescription && !isReadableBookItem(modal.item) && !isPeacefulRestorationBook(modal.item) && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-[var(--paper)]">{modal.item.itemDescription}</p>}
-                    {modalPotionEffect && (
-                      <div className="mt-3 rounded-xl border border-[#56e2c2]/30 bg-[#56e2c2]/10 p-3 text-sm leading-6 text-[var(--paper)]">
-                        <p className="text-xs font-black uppercase tracking-wider text-[#56e2c2]">Potion effect</p>
-                        <p className="mt-1">{modalPotionEffect}</p>
-                      </div>
-                    )}
-                    {modal.item.type === 'pet' && (
-                      <p className="mt-1 text-xs font-black uppercase tracking-wider text-[var(--brass)]">Animal: {modal.item.name}</p>
-                    )}
-                    {modal.item.isAccessory && (
-                      <p className="mt-1 text-xs font-black uppercase tracking-wider text-[var(--brass)]">Accessory</p>
-                    )}
-                    {modal.item.enhancementCount > 0 && <p className="mt-1 text-xs font-black text-[var(--brass)]">{modal.item.enhancementCount}/3 enhancements</p>}
-                    {modal.item.runeName && <p className="mt-1 text-xs font-black uppercase tracking-wider text-[#56e2c2]">Rune: {modal.item.runeName}</p>}
-                    {modal.item.enchantment && (
-                      <div className="mt-3 rounded-xl border border-[#56e2c2]/30 bg-[#56e2c2]/10 p-3">
-                        <p className="text-xs font-black uppercase tracking-wider text-[#56e2c2]">Enchantment: {modalSpell?.name ?? modal.item.enchantment}</p>
-                        {modalSpell ? (
-                          <div className="mt-1 space-y-1 text-xs leading-5 text-[var(--paper)]">
-                            <p><span className="font-black">Mana:</span> {spellManaText(modalSpell)}</p>
-                            <p>{modalSpell.details || modalSpell.summary || 'No spell description entered yet.'}</p>
-                          </div>
-                        ) : (
-                          <p className="mt-1 text-xs leading-5 text-[var(--muted)]">Spell details were not found in the global spell list.</p>
-                        )}
-                      </div>
-                    )}
-                    {modifierEntries(modal.item.modifiers).length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5">
-                        {modifierEntries(modal.item.modifiers).map((modifier) => (
-                          <span key={modifier.key} className={`rounded-full bg-black/35 px-2 py-1 text-[10px] font-black uppercase ${modifierToneClass(modifier.value)}`}>
-                            {modifierText(modifier.value)} {modifier.label}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <ItemInspection key={modal.item.id} item={modal.item} classes={classes} spells={spells} character={character} />
               {modal.source !== 'wagon' && canManage && isPeacefulRestorationBook(modal.item) && (
                 <div className="grid gap-2 rounded-2xl border border-[#55f2e8]/35 bg-black/15 p-3 sm:grid-cols-2">
                   <Button variant="secondary" disabled={saving} onClick={() => changeSpellBookForm(modal.item!)}>
@@ -1998,7 +1874,10 @@ export function InventoryPanel({
                   </Button>
                 </div>
               )}
-              {modal.source !== 'wagon' && canAdd && (
+              {modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type!=='book' && (
+                <Button type="button" className="w-full" onClick={() => setWizard('edit')}>Edit item</Button>
+              )}
+              {modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type==='book' && (
                 <form onSubmit={updateItem} className="grid gap-3 rounded-2xl border border-[var(--line)] bg-black/10 p-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-3">
                   {renderItemDraftControls()}
                   <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={!draft.name.trim() || saving}>Save item</Button>
@@ -2007,17 +1886,17 @@ export function InventoryPanel({
             </div>
           ) : (
             <form onSubmit={addItem} className="grid gap-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-3">
-              <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[var(--line)] bg-black/15 p-1">
-                <Button type="button" variant={addMode === 'catalog' ? 'primary' : 'ghost'} className="py-2" onClick={() => setAddMode('catalog')}>Catalog</Button>
-                <Button type="button" variant={addMode === 'custom' ? 'primary' : 'ghost'} className="py-2" onClick={() => setAddMode('custom')}>Custom</Button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-bold">Catalog</p>
+                <Button type="button" className="inline-flex items-center gap-2" onClick={() => setWizard('create')}><Plus size={16} /> Create item</Button>
               </div>
 
-              {addMode === 'catalog' && (
+              {(
                 <div className="grid gap-3">
                   <label className="relative block">
                     <Search className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[var(--muted)]" size={17} />
                     <TextField
-                      placeholder="Search loot catalog"
+                      placeholder="Search item catalog"
                       value={catalogSearch}
                       onChange={(event) => setCatalogSearch(event.target.value)}
                       className="catalog-search-input"
@@ -2034,11 +1913,11 @@ export function InventoryPanel({
                         key={item.id}
                         onClick={() => chooseCatalogItem(item)}
                         data-rarity={item.rarity}
-                        data-selected={draft.name === item.name && draft.rarity === item.rarity && draft.type === item.type}
+                        data-selected={catalogItemId === item.id}
                         className="catalog-item text-left transition active:scale-[0.99]"
                       >
                         <span className="catalog-item-inner">
-                          <span className="catalog-item-icon"><ItemIcon type={item.type} size={20} /></span>
+                          <span className="catalog-item-icon"><ItemIcon type={item.visualIcon ?? item.type} size={20} /></span>
                           <span className="catalog-item-copy">
                             <span className="catalog-item-title">{item.name}</span>
                             <span className="catalog-item-meta">{item.rarity} · {item.type}</span>
@@ -2054,12 +1933,17 @@ export function InventoryPanel({
                 </div>
               )}
 
-              {renderItemDraftControls()}
-              <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={!draft.name.trim() || saving}>Add item</Button>
+              {selectedCatalogItem &&
+                <label className="grid gap-1 text-sm">Quantity<NumberInput aria-label="Catalog quantity" min={selectedCatalogItem.quantityStep} max={!selectedCatalogItem.stackable || ['storage','pet','book','spell book'].includes(selectedCatalogItem.type) ? 1 : undefined} step={selectedCatalogItem.quantityStep} value={draft.quantity} onValueChange={quantity => setDraft(current => ({ ...current,quantity }))} /></label>}
+              <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={saving || !selectedCatalogItem}>Add item</Button>
             </form>
           )}
         </Modal>
       )}
+      {modal && wizard && <ItemCreator mode={wizard} instance={wizard==='edit' ? modal.item : undefined} initialPersistence="one-off"
+        destination={{characterId:character.id,parentItemId:modal.parentItemId,slotIndex:modal.slot}}
+        classes={classes} spells={spells} characters={tradeCharacters ?? [character]} onClose={() => setWizard(null)}
+        onSaved={() => { setWizard(null);setModal(null);void loadInventory(false); }} />}
       {spellBookCastModal && (
         <Modal title="Use Peaceful Restoration" onClose={() => setSpellBookCastModal(null)}>
           <div className="grid gap-3">
@@ -2077,7 +1961,7 @@ export function InventoryPanel({
               <SelectField value={spellBookCastModal.targetCharacterId} onChange={(event) => setSpellBookCastModal({ ...spellBookCastModal, targetCharacterId: event.target.value })}>
                 <option value="">{peacefulRestorationTargets.length ? 'Choose ally' : 'No ally targets available'}</option>
                 {peacefulRestorationTargets.map((target) => (
-                  <option key={target.id} value={target.id}>{target.name} - HP {target.currentHp}/{target.maxHp} - Mana {target.currentMana}/{target.maxMana}</option>
+                  <option key={target.id} value={target.id}>{target.name} - HP {target.currentHp}/{target.effectiveStats?.health ?? target.maxHp} - Mana {target.currentMana}/{target.effectiveStats?.mana ?? target.maxMana}</option>
                 ))}
               </SelectField>
             </label>

@@ -20,7 +20,9 @@ import { ITEM_TYPES, normalizeCharacterInventoryPayload, normalizeInventoryItem,
 import { normalizeWagonPayload } from '@/features/inventory/wagons';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { potionEffectText } from '@/lib/utils/potions';
-import { rarityClass, rarityOptions } from '@/lib/utils/rarity';
+import { legacyRarityOptions, rarityClass, rarityOptions } from '@/lib/utils/rarity';
+import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
+import { ItemAbilityList } from '@/components/inventory/ItemInspection';
 import { spellTypeClass, spellTypeFromProductSection, spellTypes } from '@/lib/utils/spells';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type City, type CityConstructionProject, type CityConstructionRequirement, type InventoryItem, type ItemCatalogEntry, type ItemRarity, type ItemType, type MarketProduct, type Profile, type ShopSection, type ShopVendor, type Spell, type WalletBalance } from '@/lib/types';
 
@@ -695,6 +697,12 @@ function characterInCity(character: Character | null | undefined, city: City | n
   return sameCityName(character.locationName, city.name);
 }
 
+function matchesContributionRequirement(item: InventoryItem, requirement: CityConstructionRequirement) {
+  return !requirement.complete && !item.independent && (item.catalogItemId
+    ? item.catalogItemId === requirement.item.id
+    : catalogKeyForName(item.name) === requirement.item.key);
+}
+
 function catalogKeyForName(name: string) {
   return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 }
@@ -1191,7 +1199,8 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
       if (item.type === 'currency') return false;
       if (item.isStorage && childParentIds.has(item.id)) return false;
       if (isStableVendor(stockingVendor)) return item.type === 'pet';
-      if (!stockableProductKeys.has(catalogKeyForName(item.name))) return false;
+      const key = item.catalogItemId ? itemCatalog.find((entry) => entry.id === item.catalogItemId)?.key : catalogKeyForName(item.name);
+      if (!key || !stockableProductKeys.has(key)) return false;
       return true;
     });
   })() : [];
@@ -1322,21 +1331,20 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
     ])
       .then(([inventoryBody, houseBody, wagonBody]) => {
         if (!active) return;
-        const requirementKeys = new Set(contributeProject.requirements
-          .filter((requirement) => !requirement.complete)
-          .map((requirement) => requirement.item.key));
+        const isEligible = (item: InventoryItem) => item.loadoutSlot === null && !item.isStorage && item.type !== 'pet'
+          && contributeProject.requirements.some((requirement) => matchesContributionRequirement(item, requirement));
         const inventory = normalizeCharacterInventoryPayload(inventoryBody).items
-          .filter((item) => item.loadoutSlot === null && !item.isStorage && item.type !== 'pet' && requirementKeys.has(catalogKeyForName(item.name)))
+          .filter(isEligible)
           .map((item) => ({ source: 'inventory' as const, sourceLabel: 'Inventory', item }));
         const house = normalizeHousePayload(houseBody);
         const houseItems = house.house && sameCityName(house.house.cityName, selectedCity.name) && (house.access.owner || house.access.dm || house.access.house)
           ? house.items
-            .filter((item) => item.loadoutSlot === null && !item.isStorage && item.type !== 'pet' && requirementKeys.has(catalogKeyForName(item.name)))
+            .filter(isEligible)
             .map((item) => ({ source: 'home' as const, sourceLabel: house.house?.kind === 'wagon-home' ? 'Wagon Home' : 'Home Storage', item }))
           : [];
         const wagons = normalizeWagonPayload(wagonBody);
         const wagonItems = wagons.items
-          .filter((item) => item.loadoutSlot === null && !item.isStorage && item.type !== 'pet' && requirementKeys.has(catalogKeyForName(item.name)))
+          .filter(isEligible)
           .map((item) => {
             const wagon = wagons.wagons.find((entry) => entry.wagon.id === item.parentItemId);
             return { source: 'wagon' as const, sourceLabel: wagon ? `${wagon.ownerName}'s ${wagon.wagon.displayName || wagon.wagon.name}` : 'Shared Wagon', item };
@@ -1482,7 +1490,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
     const contributions = contributionSources
       .map((entry) => {
         const quantity = contributionSelections[contributionSourceKey(entry)] ?? 0;
-        const requirement = contributeProject.requirements.find((candidate) => candidate.item.key === catalogKeyForName(entry.item.name) && !candidate.complete);
+        const requirement = contributeProject.requirements.find((candidate) => matchesContributionRequirement(entry.item, candidate));
         return requirement && quantity > 0 ? { requirementId: requirement.id, itemId: entry.item.id, quantity } : null;
       })
       .filter((entry): entry is { requirementId: string; itemId: string; quantity: number } => Boolean(entry));
@@ -2490,12 +2498,14 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
           <div className="space-y-4">
             <div className={`rounded-2xl border p-4 ${productCardClass(selectedProduct)}`}>
               <div className="flex items-center gap-3">
-                <span className="text-[var(--brass)]"><ItemIcon type={selectedProduct.type} size={22} /></span>
+                <span className="ascendant-accent text-[var(--brass)]"><ItemIcon type={selectedProduct.type} size={22} /></span>
                 <div>
-                  <p className="font-black">{selectedProduct.displayName ? `${selectedProduct.name} · ${selectedProduct.rarity} ${selectedProduct.type}` : isSpellProduct(selectedProduct) ? selectedProduct.section.replace(/\s+Spells$/i, '') : `${selectedProduct.rarity} ${selectedProduct.type}`}</p>
+                  <p className="item-rarity-label font-black">{selectedProduct.displayName ? `${selectedProduct.name} · ${selectedProduct.rarity} ${selectedProduct.type}` : isSpellProduct(selectedProduct) ? selectedProduct.section.replace(/\s+Spells$/i, '') : `${selectedProduct.rarity} ${selectedProduct.type}`}</p>
                   <p className="text-sm text-[var(--muted)]">{selectedProduct.description}</p>
                 </div>
               </div>
+              <EquipmentEffectList flat={selectedProduct.modifiers} effects={selectedProduct.effects} character={selectedShopper ?? undefined} />
+              <ItemAbilityList abilities={selectedProduct.abilities} />
               {productEffectText(selectedProduct) && (
                 <div className="mt-3 rounded-xl border border-[var(--line)] bg-black/20 p-3 text-sm leading-6 text-[var(--paper)]">
                   <p className="text-[10px] font-black uppercase tracking-wider text-[var(--brass)]">{isSpellProduct(selectedProduct) ? 'Spell description' : 'Potion effect'}</p>
@@ -3590,7 +3600,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                     </label>
                     <label>
                       <span className="mb-1 block text-[10px] font-black uppercase tracking-wider text-[var(--muted)]">Rarity</span>
-                      <SelectField value={productDraft.rarity} onChange={(event) => setProductDraft({ ...productDraft, rarity: event.target.value as ItemRarity })}>{rarityOptions.map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
+                      <SelectField value={productDraft.rarity} onChange={(event) => setProductDraft({ ...productDraft, rarity: event.target.value as ItemRarity })}>{(productDraft.kind === 'spell' ? legacyRarityOptions : rarityOptions).map((rarity) => <option key={rarity} value={rarity}>{rarity}</option>)}</SelectField>
                     </label>
                     {productDraft.kind === 'spell' && (
                       <label>

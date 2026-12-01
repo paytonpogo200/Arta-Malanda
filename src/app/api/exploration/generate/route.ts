@@ -3,8 +3,8 @@ import { getLootMultiplier, getLootRollCount, getWeightedLootItems, normalizeExp
 import { createAuthDatabaseClient } from '@/lib/auth/database';
 import { readSessionToken } from '@/lib/auth/session';
 
-function randomQuantity(min: number, max: number) {
-  return min + Math.floor(Math.random() * (max - min + 1));
+function randomQuantity(min: number, max: number, step=1) {
+  return min + step*Math.floor(Math.random() * ((max - min)/step + 1));
 }
 
 export async function POST(request: NextRequest) {
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
         running += entry.adjustedWeight;
         return pick < running;
       }) ?? eligible[eligible.length - 1];
-      const quantity = randomQuantity(chosen.item.minQuantity, chosen.item.maxQuantity);
+      const quantity = randomQuantity(chosen.item.minQuantity, chosen.item.maxQuantity,chosen.item.rollQuantityStep);
       return {
         id: crypto.randomUUID(),
         rollNumber: index + 1,
@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
         type: chosen.item.type,
         rarity: chosen.item.rarity,
         quantity,
+        rollQuantityStep:chosen.item.rollQuantityStep,
         remaining: quantity
       };
     });

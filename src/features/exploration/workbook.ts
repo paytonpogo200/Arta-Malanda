@@ -67,6 +67,7 @@ function getColumn(row: unknown[], headers: Map<string, number>, aliases: string
 
 function rarity(value: unknown): ItemRarity {
   const normalized = text(value, 'Common');
+  if (normalized.toLowerCase() === 'ascendant') throw new Error('Ascendant is not available in random loot.');
   return RARITIES.includes(normalized as ItemRarity) ? normalized as ItemRarity : 'Common';
 }
 
