@@ -553,6 +553,8 @@ export type Battle = {
   turnRevision: number;
   activeCharacterId: string | null;
   rosterOrder: string[];
+  undoId?: string;
+  undoLabel?: string;
 };
 
 export type Combatant = {

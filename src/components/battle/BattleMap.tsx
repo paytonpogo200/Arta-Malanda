@@ -59,11 +59,13 @@ function cellsBetween(start: Cell, end: Cell) {
 const BattleToken = memo(function BattleToken({
   token,
   selected,
+  active,
   mine,
   onSelect
 }: {
   token: TokenView;
   selected: boolean;
+  active: boolean;
   mine: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -73,13 +75,14 @@ const BattleToken = memo(function BattleToken({
     <button
       data-token
       data-token-id={token.id}
+      aria-current={active ? 'step' : undefined}
       onClick={(event) => {
         event.stopPropagation();
         onSelect(token.id);
       }}
       className={`absolute z-30 flex h-[70px] w-[70px] flex-col items-center justify-end gap-2 overflow-visible rounded-[22px] border-2 px-2 pb-2.5 pt-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_12px_20px_rgba(0,0,0,0.34)] active:scale-95 ${characterLevelTokenClass(character?.level)} ${
         selected ? 'border-[var(--brass)] ring-4 ring-[#d1a85b33]' : mine ? 'border-[var(--teal)]' : enemy ? 'border-[#d76a6299]' : 'border-white/25'
-      }`}
+      } ${active ? 'outline-2 outline-offset-2 outline-[#99dffc]' : ''}`}
       style={{
         left: token.x * CELL_SIZE + 3,
         top: token.y * CELL_SIZE + 3,
@@ -599,7 +602,7 @@ export function BattleMap({
             ))}
             <span className="map-grid-lines pointer-events-none absolute inset-0 z-20 rounded-lg" style={{ backgroundSize: `${CELL_SIZE}px ${CELL_SIZE}px` }} aria-hidden="true" />
             {tokens.map((token) => (
-              <BattleToken key={token.id} token={token} selected={token.id === selectedId} mine={viewingCharacterId ? token.characterId === viewingCharacterId : token.character?.ownerUserId === profile.id} onSelect={onSelect} />
+              <BattleToken key={token.id} token={token} selected={token.id === selectedId} active={token.characterId === battle.activeCharacterId} mine={viewingCharacterId ? token.characterId === viewingCharacterId : token.character?.ownerUserId === profile.id} onSelect={onSelect} />
             ))}
           </div>
         </div>

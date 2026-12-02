@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Clock3, CopyPlus, Eye, FlaskConical, Heart, Loader2, Plus, ShieldAlert, ShieldCheck, Sparkles, Swords, Trash2, UserRound, XCircle } from 'lucide-react';
+import { Clock3, CopyPlus, Eye, FlaskConical, Heart, HeartPulse, Loader2, Plus, ShieldAlert, ShieldCheck, SlidersHorizontal, Sparkles, Swords, Trash2, Undo2, UserRound, XCircle } from 'lucide-react';
+import { BattleAdjustments, type ResourceEdit } from '@/components/battle/BattleAdjustments';
 import { BattleMap } from '@/components/battle/BattleMap';
 import { CombatStatusBadges } from '@/components/battle/CombatStatusBadges';
 import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
@@ -111,12 +112,15 @@ export function BattleRoom({ profile }: { profile: Profile }) {
   const tilePaintWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const tilePaintRevisionRef = useRef(0);
   const advancingTurn = useRef(false);
+  const applyingAdjustment = useRef(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedCombatantId, setSelectedCombatantId] = useState<string | null>(null);
   const [bestiaryEntityId, setBestiaryEntityId] = useState('');
   const [bestiarySearch, setBestiarySearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [adjustmentDialog, setAdjustmentDialog] = useState<'mass' | 'reset' | null>(null);
+  const [adjustmentError, setAdjustmentError] = useState('');
   const [error, setError] = useState('');
   const [statusEditorOpen, setStatusEditorOpen] = useState(false);
   const [editingStatusId, setEditingStatusId] = useState<string | null>(null);
@@ -276,9 +280,8 @@ export function BattleRoom({ profile }: { profile: Profile }) {
     const previous = room.combatants;
     setRoom((current) => ({
       ...current,
-      combatants: current.combatants.map((entry) => entry.id === combatant.id || (patch.currentHp !== undefined && entry.characterId === combatant.characterId)
-        ? { ...entry, ...patch }
-        : entry)
+      combatants: current.combatants.map((entry) => entry.id === combatant.id ? { ...entry, ...patch }
+        : entry.characterId === combatant.characterId ? { ...entry, currentHp: patch.currentHp ?? entry.currentHp, currentMana: patch.currentMana ?? entry.currentMana } : entry)
     }));
 
     try {
@@ -295,8 +298,8 @@ export function BattleRoom({ profile }: { profile: Profile }) {
           ...current,
           combatants: current.combatants.map((entry) => entry.id === updated.id
             ? updated
-            : patch.currentHp !== undefined && entry.characterId === updated.characterId
-              ? { ...entry, currentHp: updated.currentHp }
+            : entry.characterId === updated.characterId
+              ? { ...entry, currentHp: patch.currentHp !== undefined ? updated.currentHp : entry.currentHp, currentMana: patch.currentMana !== undefined ? updated.currentMana : entry.currentMana }
               : entry)
         }));
       }
@@ -406,6 +409,28 @@ export function BattleRoom({ profile }: { profile: Profile }) {
       setError(failure instanceof Error ? failure.message : 'The turn could not be advanced.');
     } finally {
       advancingTurn.current = false;
+      setSaving(false);
+    }
+  }
+
+  async function applyAdjustment(edit: ResourceEdit | { mode: 'undo'; undoId: string }) {
+    if (!canUseDmTools || !room.battle || saving || applyingAdjustment.current) return;
+    applyingAdjustment.current = true;
+    setSaving(true);
+    setAdjustmentError('');
+    setError('');
+    try {
+      await replaceRoomFromResponse(await fetch('/api/battle/adjustments', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ battleId: room.battle.id, ...edit })
+      }), 'The encounter could not be updated.');
+      setAdjustmentDialog(null);
+      setStatusNotice(edit.mode === 'undo' ? 'Last action undone.' : edit.mode === 'reset' ? 'Everyone is at full health and mana.' : 'Adjustments applied.');
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : 'The encounter could not be updated.';
+      if (edit.mode === 'undo') setError(message); else setAdjustmentError(message);
+    } finally {
+      applyingAdjustment.current = false;
       setSaving(false);
     }
   }
@@ -623,26 +648,39 @@ export function BattleRoom({ profile }: { profile: Profile }) {
         onTilePaintClear={clearBattleTilePaint}
       />
 
-      {canUseDmTools && selectedCombatant && selectedCharacter && (
+      {canUseDmTools && (
         <Card>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2"><ShieldAlert size={18} className="text-[var(--brass)]" /><h3 className="font-black">DM Controls - {selectedCharacter.name}</h3></div>
+            <div className="flex items-center gap-2"><ShieldAlert size={18} className="text-[var(--brass)]" /><h3 className="font-black">DM Controls{selectedCharacter ? ` - ${selectedCharacter.name}` : ''}</h3></div>
             <div className="flex flex-wrap gap-2">
               <Button variant="primary" className="px-3 py-2 text-xs" disabled={saving || !activeCombatant} onClick={() => void nextTurn()}>Next Turn</Button>
+              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !room.battle.undoId}
+                title={room.battle.undoLabel ? `Undo ${room.battle.undoLabel}` : 'No action to undo'} aria-label="Undo last combat action"
+                onClick={() => { const undoId = room.battle?.undoId; if (undoId) void applyAdjustment({ mode: 'undo', undoId }); }}><Undo2 size={16} /></Button>
+              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !rosterTokens.some(entry => entry.character?.kind === 'player')}
+                onClick={() => { setAdjustmentError(''); setAdjustmentDialog('mass'); }}><SlidersHorizontal className="mr-1 inline" size={13} /> Mass Adjustments</Button>
+              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !rosterTokens.length}
+                onClick={() => { setAdjustmentError(''); setAdjustmentDialog('reset'); }}><HeartPulse className="mr-1 inline" size={13} /> Reset Health &amp; Mana</Button>
+              {selectedCombatant && selectedCharacter && <>
               <Button variant="danger" className="px-3 py-2 text-xs" disabled={saving} onClick={() => openStatusEditor()}><Plus className="mr-1 inline" size={13} /> Add Buff/Debuff</Button>
               <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void updateCombatantStatuses(selectedCombatant, 'start-turn')}><Clock3 className="mr-1 inline" size={13} /> Start Turn</Button>
               {selectedCharacter.name.trim().toLowerCase() === 'the malignant neoplasm' && <Button variant="teal" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void splitCombatant(selectedCombatant)}><CopyPlus className="mr-1 inline" size={13} /> Split</Button>}
+              </>}
             </div>
           </div>
+          {selectedCombatant && <>
           <div className="grid gap-2 sm:grid-cols-3">
             <CombatantStatField label="Health" icon={<Heart className="mr-1 inline" size={11} />} toneClass="text-[var(--red)]" value={selectedCombatant.currentHp} onCommit={(currentHp) => updateCombatant(selectedCombatant, { currentHp })} />
             <CombatantStatField label="Mana" icon={<Sparkles className="mr-1 inline" size={11} />} toneClass="text-[var(--blue)]" value={selectedCombatant.currentMana} onCommit={(currentMana) => updateCombatant(selectedCombatant, { currentMana })} />
             <CombatantStatField label="Initiative" toneClass="text-[var(--muted)]" value={selectedCombatant.initiative ?? 1} min={1} max={20} onCommit={(initiative) => updateCombatant(selectedCombatant, { initiative })} />
           </div>
           {!!selectedCombatant.statuses.length && <div className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3"><p className="mb-2 text-[10px] font-black uppercase tracking-wide text-[var(--muted)]">Active effects - tap a timed effect to edit its duration</p><CombatStatusBadges statuses={selectedCombatant.statuses} onStatusClick={openStatusEditor} /></div>}
+          </>}
           {statusNotice && <p className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm font-bold text-[var(--paper)]">{statusNotice}</p>}
         </Card>
       )}
+      {canUseDmTools && adjustmentDialog && <BattleAdjustments participants={rosterTokens} reset={adjustmentDialog === 'reset'} busy={saving}
+        error={adjustmentError} onClose={() => { if (!applyingAdjustment.current) setAdjustmentDialog(null); }} onApply={edit => void applyAdjustment(edit)} />}
 
       <Card>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">

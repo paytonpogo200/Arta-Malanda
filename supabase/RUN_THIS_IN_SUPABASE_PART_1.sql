@@ -7630,6 +7630,66 @@ end;
 $$;
 revoke execute on function public.battle_turn_state(public.battles) from public, anon, authenticated;
 
+create table if not exists public.battle_undo (
+  battle_id uuid primary key references public.battles(id) on delete cascade,
+  action_id uuid not null,
+  label text not null,
+  turn_revision integer not null,
+  changes jsonb not null default '{}'::jsonb
+);
+alter table public.battle_undo enable row level security;
+revoke all on public.battle_undo from anon, authenticated;
+
+create or replace function public.begin_battle_undo(p_battle_id uuid, p_label text)
+returns void language plpgsql set search_path = public as $$
+begin
+  perform 1 from public.battles where id = p_battle_id and status = 'active' for update;
+  if not found then raise exception 'That encounter is not active.'; end if;
+  perform set_config('app.battle_undo_id', gen_random_uuid()::text, true);
+  perform set_config('app.battle_undo_battle', p_battle_id::text, true);
+  perform set_config('app.battle_undo_label', p_label, true);
+end;
+$$;
+
+create or replace function public.record_battle_undo()
+returns trigger language plpgsql set search_path = public as $$
+declare
+  v_action uuid := nullif(current_setting('app.battle_undo_id', true), '')::uuid;
+  v_battle uuid := nullif(current_setting('app.battle_undo_battle', true), '')::uuid;
+  v_key text := tg_table_name || ':' || new.id::text;
+  v_before jsonb;
+  v_after jsonb;
+  v_change jsonb;
+begin
+  if v_action is null then return null; end if;
+  if tg_table_name = 'combatants' then
+    if new.battle_id is distinct from v_battle then return null; end if;
+    v_before := to_jsonb(old);
+    v_after := to_jsonb(new);
+  else
+    v_before := jsonb_build_array(old.current_hp, old.current_mana);
+    v_after := jsonb_build_array(new.current_hp, new.current_mana);
+  end if;
+  if v_before = v_after then return null; end if;
+  select changes->v_key->'before' into v_change from public.battle_undo where battle_id = v_battle and action_id = v_action;
+  v_change := jsonb_build_object('before', coalesce(v_change,v_before), 'after', v_after);
+  insert into public.battle_undo(battle_id, action_id, label, turn_revision, changes)
+  select id,v_action,current_setting('app.battle_undo_label'),turn_revision,jsonb_build_object(v_key,v_change)
+  from public.battles where id = v_battle
+  on conflict (battle_id) do update set action_id=excluded.action_id,label=excluded.label,
+    turn_revision=excluded.turn_revision,
+    changes=case when battle_undo.action_id=excluded.action_id then battle_undo.changes||excluded.changes else excluded.changes end;
+  return null;
+end;
+$$;
+drop trigger if exists record_battle_combatant_undo on public.combatants;
+create trigger record_battle_combatant_undo after update on public.combatants
+for each row execute function public.record_battle_undo();
+drop trigger if exists record_battle_character_undo on public.characters;
+create trigger record_battle_character_undo after update of current_hp,current_mana on public.characters
+for each row execute function public.record_battle_undo();
+revoke execute on function public.begin_battle_undo(uuid,text), public.record_battle_undo() from public,anon,authenticated;
+
 create or replace function public.battle_record_to_json(p_battle public.battles)
 returns jsonb
 language sql
@@ -7643,8 +7703,11 @@ as $$
     'roundNumber', turn.round_number,
     'turnRevision', p_battle.turn_revision,
     'activeCharacterId', turn.active_character_id,
-    'rosterOrder', turn.roster_order
+    'rosterOrder', turn.roster_order,
+    'undoId', history.action_id,
+    'undoLabel', history.label
   ) end from public.battle_turn_state(p_battle) turn
+  left join public.battle_undo history on history.battle_id = p_battle.id and history.turn_revision = p_battle.turn_revision
 $$;
 
 create or replace function public.character_battle_attribute(p_character_id uuid, p_attribute_key text)
@@ -7937,14 +8000,16 @@ begin
     raise exception 'That encounter is not active.';
   end if;
 
+  perform public.begin_battle_undo(v_battle.id, case when v_patch ?| array['x','y'] then 'Token move' else 'Combatant adjustment' end);
+  select * into strict v_combatant from public.combatants where id = p_combatant_id for update;
   v_x := case when v_patch ? 'x' then (v_patch->>'x')::int else v_combatant.x end;
   v_y := case when v_patch ? 'y' then (v_patch->>'y')::int else v_combatant.y end;
 
-  if v_x < 0 or v_x >= v_battle.grid_width or v_y < 0 or v_y >= v_battle.grid_height then
+  if (v_patch ?| array['x','y']) and (v_x < 0 or v_x >= v_battle.grid_width or v_y < 0 or v_y >= v_battle.grid_height) then
     raise exception 'Token position is outside the battlemap.';
   end if;
 
-  if exists (
+  if (v_patch ?| array['x','y']) and exists (
     select 1
     from public.battle_terrain t
     where t.battle_id = v_battle.id
@@ -7955,7 +8020,7 @@ begin
     raise exception 'That cell is blocked.';
   end if;
 
-  if exists (
+  if (v_patch ?| array['x','y']) and exists (
     select 1
     from public.combatants c
     where c.battle_id = v_battle.id
@@ -7994,9 +8059,10 @@ begin
   where id = p_combatant_id
   returning * into v_combatant;
 
-  if v_patch ? 'currentHp' then
+  if v_patch ?| array['currentHp','currentMana'] then
     update public.combatants
-    set current_hp = v_combatant.current_hp
+    set current_hp = case when v_patch ? 'currentHp' then v_combatant.current_hp else current_hp end,
+        current_mana = case when v_patch ? 'currentMana' then v_combatant.current_mana else current_mana end
     where battle_id = v_combatant.battle_id
       and character_id = v_combatant.character_id
       and id <> v_combatant.id;
@@ -8042,10 +8108,12 @@ begin
   if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
   if v_profile.role <> 'dm'::public.user_role then raise exception 'Only the Dungeon Master can change battle effects.'; end if;
 
-  select * into v_combatant from public.combatants where id = p_combatant_id for update;
+  select * into v_combatant from public.combatants where id = p_combatant_id;
   if v_combatant.id is null then raise exception 'Combatant not found.'; end if;
   select * into v_battle from public.battles where id = v_combatant.battle_id and status = 'active'::public.battle_status;
   if v_battle.id is null then raise exception 'That encounter is not active.'; end if;
+  perform public.begin_battle_undo(v_battle.id, case when v_action = 'start-turn' then 'Start Turn' else 'Battle effects' end);
+  select * into strict v_combatant from public.combatants where id = p_combatant_id for update;
   v_statuses := coalesce(v_combatant.statuses, '[]'::jsonb);
 
   if v_action = 'add' then

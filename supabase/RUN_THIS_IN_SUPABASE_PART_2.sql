@@ -11662,6 +11662,108 @@ grant execute on function public.save_character_portrait(text,uuid,text) to anon
 grant execute on function public.get_character_portrait(text,uuid,uuid) to anon,authenticated;
 grant execute on function public.advance_battle_turn(text,uuid,int,uuid) to anon,authenticated;
 
+create or replace function public.adjust_battle_resources(
+  p_session_token text, p_battle_id uuid, p_character_ids uuid[],
+  p_mode text, p_health int, p_mana int
+)
+returns jsonb language plpgsql security definer set search_path = public as $$
+begin
+  perform public.require_dm_profile(p_session_token);
+  if p_mode is null or p_mode not in ('reset','adjust','set') then raise exception 'Choose a valid adjustment.'; end if;
+  if p_mode <> 'reset' and (coalesce(cardinality(p_character_ids),0) not between 1 and 100
+    or (p_health is null and p_mana is null) or abs(p_health::bigint) > 1000000 or abs(p_mana::bigint) > 1000000
+    or (p_mode = 'set' and (p_health < 0 or p_mana < 0))) then
+    raise exception 'Select participants and enter valid whole-number adjustments.';
+  end if;
+  perform public.begin_battle_undo(p_battle_id, case when p_mode = 'reset' then 'Reset Health & Mana' else 'Mass Adjustments' end);
+  if p_mode <> 'reset' and exists (
+    select 1 from unnest(p_character_ids) chosen(id)
+    where not exists (
+      select 1 from public.combatants c join public.characters ch on ch.id=c.character_id
+      where c.battle_id=p_battle_id and c.character_id=chosen.id and ch.kind='player'
+    )
+  ) then raise exception 'A selected player character is no longer in this encounter.'; end if;
+  perform 1 from public.combatants c where c.battle_id=p_battle_id and (p_mode='reset' or c.character_id=any(p_character_ids))
+    order by c.id for update;
+  with source as materialized (
+    select distinct on (c.character_id) c.character_id,c.current_hp,c.current_mana,c.statuses,
+      public.character_effective_stats(ch) as stats
+    from public.combatants c join public.characters ch on ch.id=c.character_id
+    where c.battle_id=p_battle_id and (p_mode='reset' or c.character_id=any(p_character_ids))
+    order by c.character_id,c.created_at,c.id
+  ), target as (
+    select character_id, case when p_mode='reset' then (stats->>'health')::int
+      when p_health is null then current_hp
+      when (case when p_mode='set' then p_health else current_hp::bigint+p_health end) > current_hp and exists (
+        select 1 from jsonb_array_elements(statuses) e
+        where e->>'key' in ('burning','bleeding') and (e->>'duration')::int > 0
+      ) then current_hp
+      else greatest(0,least((stats->>'health')::int,case when p_mode='set' then p_health else current_hp::bigint+p_health end))::int end as hp,
+      case when p_mode='reset' then (stats->>'mana')::int when p_mana is null then current_mana
+      else greatest(0,least((stats->>'mana')::int,case when p_mode='set' then p_mana else current_mana::bigint+p_mana end))::int end as mana
+    from source
+  ), updated as (
+    update public.combatants c
+    set current_hp=case when p_mode='reset' or p_health is not null then t.hp else c.current_hp end,
+        current_mana=case when p_mode='reset' or p_mana is not null then t.mana else c.current_mana end
+    from target t
+    where c.battle_id=p_battle_id and c.character_id=t.character_id
+      and (((p_mode='reset' or p_health is not null) and c.current_hp is distinct from t.hp)
+        or ((p_mode='reset' or p_mana is not null) and c.current_mana is distinct from t.mana))
+    returning c.character_id
+  )
+  update public.characters ch
+  set current_hp=case when p_mode='reset' or p_health is not null then t.hp else ch.current_hp end,
+      current_mana=case when p_mode='reset' or p_mana is not null then t.mana else ch.current_mana end
+  from target t where ch.id=t.character_id and exists (select 1 from updated u where u.character_id=ch.id);
+  perform set_config('app.battle_undo_id','',true);
+  return public.get_battle_room(p_session_token);
+end;
+$$;
+
+create or replace function public.undo_battle_action(p_session_token text, p_battle_id uuid, p_action_id uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_battle public.battles%rowtype;
+  v_history public.battle_undo%rowtype;
+  v_entry record;
+  v_id uuid;
+  v_current jsonb;
+  v_before public.combatants%rowtype;
+begin
+  perform public.require_dm_profile(p_session_token);
+  select * into v_battle from public.battles where id=p_battle_id and status='active' for update;
+  select * into v_history from public.battle_undo where battle_id=p_battle_id;
+  if v_battle.id is null or v_history.action_id is null or v_history.action_id is distinct from p_action_id
+    or v_history.turn_revision <> v_battle.turn_revision then raise exception 'That action is no longer the latest action in this turn.'; end if;
+  perform set_config('app.battle_undo_id','',true);
+  for v_entry in select * from jsonb_each(v_history.changes) order by key desc loop
+    v_id := split_part(v_entry.key,':',2)::uuid;
+    if split_part(v_entry.key,':',1)='combatants' then
+      select to_jsonb(c) into v_current from public.combatants c where id=v_id and battle_id=p_battle_id for update;
+      if v_current is distinct from v_entry.value->'after' then raise exception 'A combatant changed since that action. Undo did not overwrite it.'; end if;
+      v_before := jsonb_populate_record(null::public.combatants,v_entry.value->'before');
+      if (v_before.x,v_before.y) is distinct from ((v_current->>'x')::int,(v_current->>'y')::int)
+        and (exists(select 1 from public.combatants where battle_id=p_battle_id and id<>v_id and x=v_before.x and y=v_before.y)
+          or exists(select 1 from public.battle_terrain where battle_id=p_battle_id and x=v_before.x and y=v_before.y)) then
+        raise exception 'The original square is no longer open.';
+      end if;
+      update public.combatants set x=v_before.x,y=v_before.y,current_hp=v_before.current_hp,
+        current_mana=v_before.current_mana,initiative=v_before.initiative,statuses=v_before.statuses where id=v_id;
+    else
+      select jsonb_build_array(current_hp,current_mana) into v_current from public.characters where id=v_id for update;
+      if v_current is distinct from v_entry.value->'after' then raise exception 'A character changed since that action. Undo did not overwrite it.'; end if;
+      update public.characters set current_hp=(v_entry.value->'before'->>0)::int,current_mana=(v_entry.value->'before'->>1)::int where id=v_id;
+    end if;
+  end loop;
+  delete from public.battle_undo where battle_id=p_battle_id;
+  return public.get_battle_room(p_session_token);
+end;
+$$;
+revoke all on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int),public.undo_battle_action(text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int) to anon,authenticated;
+grant execute on function public.undo_battle_action(text,uuid,uuid) to anon,authenticated;
+
 -- Inspect final locations, not the transient slots used during swaps.
 create constraint trigger reconcile_additional_storage_trigger
 after insert or update or delete on public.inventory_items deferrable initially deferred

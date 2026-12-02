@@ -33,6 +33,8 @@ export function normalizeBattle(value: unknown): Battle | null {
     roundNumber: Math.max(1, numberFrom(source.roundNumber, 1)),
     turnRevision: Math.max(0, numberFrom(source.turnRevision, 0)),
     activeCharacterId: typeof source.activeCharacterId === 'string' ? source.activeCharacterId : null,
+    undoId: typeof source.undoId === 'string' ? source.undoId : undefined,
+    undoLabel: typeof source.undoLabel === 'string' ? source.undoLabel : undefined,
     rosterOrder: Array.isArray(source.rosterOrder) ? source.rosterOrder.filter((id): id is string => typeof id === 'string') : []
   };
 }

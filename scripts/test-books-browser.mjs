@@ -19,9 +19,10 @@ const scalar=async(sql,args=[])=>{const row=(await db.query(sql,args)).rows[0];r
 let failNext=false,missingBookApi=false;const calls=[];
 const party=[{id:'ryl',name:'Rylas',kind:'player',locationName:'Calostrynn'},{id:'mage',name:'Mage',kind:'player',locationName:'Calostrynn'}];
 let portrait=null,travelRequest,turnRevision=0;
+let battleHealth=[20,20],battleHistory=null;
 const encounter=()=>({
-  battle:{id:'encounter',status:'active',gridWidth:8,gridHeight:8,roundNumber:1,turnRevision,activeCharacterId:turnRevision?'mage':'ryl',rosterOrder:turnRevision?['mage','ryl']:['ryl','mage']},
-  characters:party,combatants:party.map((entry,index)=>({id:`token-${entry.id}`,characterId:entry.id,battleId:'encounter',initiative:20-index,currentHp:20,x:index,y:0}))
+  battle:{id:'encounter',status:'active',gridWidth:8,gridHeight:8,roundNumber:1,turnRevision,activeCharacterId:turnRevision?'mage':'ryl',rosterOrder:turnRevision?['mage','ryl']:['ryl','mage'],undoId:battleHistory?'last-action':undefined,undoLabel:battleHistory?.label},
+  characters:party,combatants:party.map((entry,index)=>({id:`token-${entry.id}`,characterId:entry.id,battleId:'encounter',initiative:20-index,currentHp:battleHealth[index],x:index,y:0}))
 });
 const fixture=http.createServer(async(request,response)=>{
   response.setHeader('Content-Type','application/json');
@@ -45,6 +46,16 @@ const fixture=http.createServer(async(request,response)=>{
     else if(name==='advance_battle_turn'){
       assert.equal(args.p_expected_revision,turnRevision);assert.equal(args.p_expected_character_id,'ryl');
       turnRevision++;data=encounter();
+    }else if(name==='adjust_battle_resources'){
+      battleHistory={health:battleHealth,label:args.p_mode==='reset'?'Reset Health & Mana':'Mass Adjustments'};
+      if(args.p_mode==='reset')battleHealth=[100,100];
+      else {
+        assert.deepEqual(args.p_character_ids,['ryl']);assert.equal(args.p_health,-6);
+        battleHealth=[battleHealth[0]+args.p_health,battleHealth[1]];
+      }
+      data=encounter();
+    }else if(name==='undo_battle_action'){
+      assert.equal(args.p_action_id,'last-action');battleHealth=battleHistory.health;battleHistory=null;data=encounter();
     }else throw new Error(`Unknown test RPC: ${name}`);
     response.end(JSON.stringify(data));
     }catch(error){response.statusCode=400;response.end(JSON.stringify({message:error.message,code:error.code ?? 'P0001'}));}
@@ -398,7 +409,30 @@ try{
     await page.getByRole('button',{name:'Next Turn'}).click();
     await page.getByText("Round 1 · Mage's turn").waitFor();
     assert.equal(turnRevision,1);
+    assert.equal(await page.locator('[data-token-id="token-mage"]').getAttribute('aria-current'),'step');
+    assert.equal(await page.locator('[data-token-id="token-ryl"]').getAttribute('aria-current'),null);
     await page.screenshot({path:path.join(output,'rotating-encounter-desktop.png'),fullPage:true});
+  });
+  await check('mobile mass adjustment has two steps and reset requires confirmation; both can be undone',async()=>{
+    await page.setViewportSize({width:390,height:844});
+    const dialog=page.getByRole('dialog');
+    const undo=page.getByRole('button',{name:'Undo last combat action'});
+    await page.getByRole('button',{name:'Mass Adjustments'}).click();
+    await dialog.getByRole('checkbox',{name:/Rylas/}).check();
+    await dialog.getByRole('button',{name:'Next'}).click();
+    await dialog.getByRole('spinbutton',{name:'Health'}).fill('-6');
+    await dialog.getByText(/20 → 14 HP/).waitFor();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.screenshot({path:path.join(output,'battle-adjustments-mobile.png'),fullPage:true});
+    await dialog.getByRole('button',{name:'Apply to 1'}).click();
+    await dialog.waitFor({state:'hidden'});assert.deepEqual(battleHealth,[14,20]);
+    await undo.click();await page.getByText('Last action undone.').waitFor();assert.deepEqual(battleHealth,[20,20]);
+    await page.getByRole('button',{name:'Reset Health & Mana'}).click();
+    await dialog.getByText(/including enemies and downed characters/).waitFor();
+    assert.deepEqual(battleHealth,[20,20]);
+    await dialog.getByRole('button',{name:'Reset everyone'}).click();
+    await dialog.waitFor({state:'hidden'});assert.deepEqual(battleHealth,[100,100]);
+    await undo.click();await page.getByText('Last action undone.').waitFor();assert.deepEqual(battleHealth,[20,20]);
   });
   assert.deepEqual(errors,[]);console.log(`Browser checks passed: ${checks.length}. Isolated test data only.`);
 }catch(error){if(page){await page.screenshot({path:path.join(output,'failure.png'),fullPage:true}).catch(()=>{});fs.writeFileSync(path.join(output,'failure.html'),await page.content());}throw error;}
