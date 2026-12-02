@@ -21,7 +21,6 @@ const DEFAULT_UNSTACKABLE = [...INDIVIDUAL,'weapon','armor','shield','accessory'
 export const defaultStackability = (type: ItemType) => !DEFAULT_UNSTACKABLE.includes(type);
 export const stackChoiceAllowed = (type: ItemType) => !INDIVIDUAL.includes(type);
 export const halfUnitsAllowed = (type: ItemType) => type === 'material' || type === 'ore';
-export const materialRelevant = (type: ItemType) => ['weapon','armor','shield','tool','material','ore','accessory'].includes(type);
 export const enhancementType = (type: ItemType) => ['weapon','armor','shield','tool'].includes(type);
 export const enchantmentType = (type: ItemType) => ['weapon','shield','tool'].includes(type);
 

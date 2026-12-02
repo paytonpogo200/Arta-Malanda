@@ -3,13 +3,22 @@ import { useEffect,useState } from 'react';
 import { BookEditor } from '@/components/books/BookEditor';
 import { BookReader } from '@/components/books/BookReader';
 import { resolveBook,type BookData } from '@/features/books/content';
+import { normalizeCharacter } from '@/features/characters/data';
+import { normalizeCity } from '@/features/cities/data';
+import { PartyTravelDialog } from '@/components/characters/PartyTravelDialog';
+import { PortraitDialog } from '@/components/characters/PortraitDialog';
+import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
+import { BattleRoom } from '@/components/battle/BattleRoom';
 import type { MarketProduct } from '@/lib/types';
 export default function Workbench() {
+  const [scene,setScene]=useState('books');
   const [books,setBooks]=useState<MarketProduct[]>([]);const [selected,setSelected]=useState(0);
   const [draft,setDraft]=useState<BookData | null>(null);const [editing,setEditing]=useState(false);const [spread,setSpread]=useState(0);
   const [status,setStatus]=useState(''); const [busy,setBusy]=useState(false);
   useEffect(()=>{ void fetch('/api/cities').then(r=>r.json()).then(data=>setBooks(data.vendors[0].products)); },[]);
   const book=books[selected];
+  if(scene==='battle')return <main className="p-4"><BattleRoom profile={{id:'dm',role:'dm',displayName:'Test DM'}} /></main>;
+  if(scene==='party')return <PartyWorkbench />;
   if(!book)return <main>Loading test fixture</main>;
   async function save() {
     setBusy(true);setStatus('Saving');
@@ -22,5 +31,21 @@ export default function Workbench() {
   }
   return <main className="mx-auto max-w-5xl p-4 pb-32"><header className="mb-5 flex flex-wrap gap-3"><label>Fixture book<select aria-label="Fixture book" value={selected} onChange={e=>{setSelected(Number(e.target.value));setEditing(false);setDraft(null);setSpread(0);}}>{books.map((entry,index)=><option key={entry.id} value={index}>{entry.name}</option>)}</select></label><button type="button" onClick={()=>{setDraft(resolveBook(book.bookData,book.documentPages));setEditing(true);}}>Edit Book</button><span role="status">{status}</span></header>
     {editing && draft ? <><BookEditor key={book.id} value={draft} onChange={setDraft} draftKey={`book-browser:${book.id}`} /><button type="button" className="button mt-4" disabled={busy} onClick={()=>void save()}>Save Book</button></> : <BookReader title={book.name} author={book.documentAuthor} pages={book.documentPages} bookData={book.bookData} spreadIndex={spread} onSpreadChange={setSpread} />}
+    <div className="mt-8 flex flex-wrap gap-4"><button onClick={()=>setScene('party')}>Party fixture</button><button onClick={()=>setScene('battle')}>Battle fixture</button></div>
+  </main>;
+}
+
+function PartyWorkbench() {
+  const [hero,setHero]=useState(()=>normalizeCharacter({id:'ryl',name:'Rylas',locationName:'Calostrynn'}));
+  const [dialog,setDialog]=useState('');
+  return <main className="p-4">
+    <div data-test-avatar><CharacterAvatar character={hero} className="h-12 w-12" /></div>
+    <button onClick={()=>setDialog('portrait')}>Change Profile Picture</button>
+    <button onClick={()=>setDialog('travel')}>Party Travel</button>
+    <div className="rarity-legendary relative">Legendary fixture</div>
+    <div className="rarity-ascendant relative">Ascendant fixture</div>
+    {dialog==='portrait' && <PortraitDialog character={hero} onSaved={setHero} onClose={()=>setDialog('')} />}
+    {dialog==='travel' && <PartyTravelDialog characters={[hero,normalizeCharacter({id:'mage',name:'Mage',locationName:'Calostrynn'})]}
+      cities={[normalizeCity({key:'velmora',name:'Velmora'})]} onClose={()=>setDialog('')} onTravel={async()=>{}} />}
   </main>;
 }

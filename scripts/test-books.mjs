@@ -194,10 +194,12 @@ test('line spacing round-trips independently of font marks and rejects unsupport
   const makeBook=presets=>({version:1,coverColor:model.DEFAULT_COVER,pages:[{kind:'rich',doc:{type:'doc',content:presets.map(lineSpacing=>({
     type:'paragraph',attrs:{lineSpacing},content:[{type:'text',text:'Same text',marks:[{type:'fontSize',attrs:{size:4}}]}]
   }))}},{kind:'plain',text:''}]});
-  const book=makeBook([null,1,2,3,4,5]);
+  const book=makeBook([null,1,2,3,4,5,...model.BOOK_LINE_SPACINGS]);
+  assert.equal(model.bookLineSpacingRatio(null),'1.72');
+  assert.deepEqual([1,2,3,4,5].map(model.bookLineSpacingRatio),['1.52','1.62','1.72','1.82','1.92']);
   assert.deepEqual(model.readBookData(book),book);
   assert.deepEqual(await scalar('select public.assert_book_data($1::jsonb)',[JSON.stringify(book)]),book);
-  for(const spacing of [0,6,2.5,'3']){
+  for(const spacing of [0,6,2.5,'3','1.91','9.00']){
     const invalid=makeBook([spacing]);
     assert.equal(model.readBookData(invalid),null);
     await assert.rejects(()=>scalar('select public.assert_book_data($1::jsonb)',[JSON.stringify(invalid)]),/Invalid book line spacing/);

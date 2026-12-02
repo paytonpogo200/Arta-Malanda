@@ -165,6 +165,8 @@ try {
 
   await dialog.getByRole('button', { name: 'Edit item', exact: true }).click();
   await step(/Properties/);
+  assert.equal(await page.getByLabel('Material', { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel('Category', { exact: true }).count(), 0);
   await dialog.getByLabel('Description', { exact: true }).fill('A revised account of the early watch.');
   await step(/Review/);
   await dialog.getByRole('button', { name: 'Save changes' }).click();

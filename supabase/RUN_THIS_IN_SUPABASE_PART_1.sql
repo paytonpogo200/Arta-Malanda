@@ -181,7 +181,10 @@ begin
   v_allowed := case v_type when 'heading' then array['level','textAlign','lineSpacing'] when 'paragraph' then array['textAlign','lineSpacing'] when 'orderedList' then array['start','type'] else array[]::text[] end;
   if exists(select 1 from jsonb_object_keys(v_attrs) k where not(k=any(v_allowed))) then raise exception 'Unsupported book attribute.'; end if;
   if v_attrs ? 'textAlign' and (jsonb_typeof(v_attrs->'textAlign')<>'string' or v_attrs->>'textAlign' not in ('left','center','right','justify')) then raise exception 'Invalid book alignment.'; end if;
-  if v_attrs ? 'lineSpacing' and v_attrs->'lineSpacing' not in ('null'::jsonb,'1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb,'5'::jsonb) then raise exception 'Invalid book line spacing.'; end if;
+  if v_attrs ? 'lineSpacing' and v_attrs->'lineSpacing' not in (
+    'null'::jsonb,'1'::jsonb,'2'::jsonb,'3'::jsonb,'4'::jsonb,'5'::jsonb,
+    '"1.00"'::jsonb,'"1.18"'::jsonb,'"1.36"'::jsonb,'"1.54"'::jsonb,'"1.72"'::jsonb
+  ) then raise exception 'Invalid book line spacing.'; end if;
   if v_type='heading' and (v_attrs->>'level' is null or v_attrs->>'level' not in ('1','2','3')) then raise exception 'Choose heading 1, 2, or 3.'; end if;
   if v_attrs ? 'start' and (v_attrs->>'start' !~ '^[0-9]{1,6}$' or (v_attrs->>'start')::integer<1) then raise exception 'Invalid list numbering.'; end if;
   if v_attrs ? 'type' and v_attrs->'type'<>'null'::jsonb then raise exception 'Unsupported list type.'; end if;
@@ -2445,6 +2448,14 @@ revoke execute on function public.validate_equipment_effects(jsonb,boolean), pub
   public.character_effective_stats(public.characters),
   public.compute_equipment_stats(public.characters,public.inventory_items[]) from public, anon, authenticated;
 
+create table if not exists public.character_portraits (
+  character_id uuid primary key references public.characters(id) on delete cascade,
+  revision uuid not null default gen_random_uuid(),
+  image bytea not null check (octet_length(image) between 32 and 262144)
+);
+alter table public.character_portraits enable row level security;
+revoke all on public.character_portraits from anon, authenticated;
+
 create or replace function public.character_record_to_json(p_character public.characters)
 returns jsonb
 language sql
@@ -2472,6 +2483,7 @@ as $$
     'classPassives', p_character.class_passives,
     'personalPassives', p_character.personal_passives,
     'tokenColor', p_character.token_color,
+    'portraitRevision', (select revision from public.character_portraits where character_id = p_character.id),
     'locationCityKey', p_character.location_city_key,
     'locationName', p_character.location_name,
     'previousOwnerName', nullif(p_character.previous_owner_name, ''),
@@ -7574,6 +7586,50 @@ end $$;
 
 -- Battlemap and combat foundation.
 
+alter table public.battles
+  add column if not exists round_number integer not null default 1 check (round_number > 0),
+  add column if not exists turn_revision integer not null default 0,
+  add column if not exists turn_character_id uuid,
+  add column if not exists turn_completed uuid[] not null default array[]::uuid[];
+
+create or replace function public.battle_turn_state(p_battle public.battles)
+returns table(round_number int, active_character_id uuid, roster_order uuid[], completed uuid[])
+language plpgsql stable set search_path = public as $$
+declare
+  v_eligible uuid[];
+  v_defeated uuid[];
+  v_pending uuid[];
+begin
+  select coalesce(array_agg(r.character_id order by r.initiative desc nulls last, lower(r.name), r.name, r.created_at, r.id)
+    filter (where r.alive), array[]::uuid[]),
+    coalesce(array_agg(r.character_id order by r.initiative desc nulls last, lower(r.name), r.name, r.created_at, r.id)
+    filter (where not r.alive), array[]::uuid[])
+  into v_eligible, v_defeated
+  from (
+    select distinct on (c.character_id) c.character_id, c.initiative, c.created_at, c.id, ch.name,
+      bool_or(c.current_hp > 0) over (partition by c.character_id) as alive
+    from public.combatants c join public.characters ch on ch.id = c.character_id
+    where c.battle_id = p_battle.id
+    order by c.character_id, c.initiative desc nulls last, c.created_at, c.id
+  ) r;
+  round_number := p_battle.round_number;
+  completed := p_battle.turn_completed;
+  v_pending := array(select id from unnest(v_eligible) with ordinality ordered(id, n) where not (id = any(completed)) order by n);
+  if cardinality(v_pending) = 0 and cardinality(v_eligible) > 0 then
+    round_number := round_number + 1;
+    completed := array[]::uuid[];
+    v_pending := v_eligible;
+  end if;
+  active_character_id := case when p_battle.turn_character_id = any(v_pending) then p_battle.turn_character_id else v_pending[1] end;
+  roster_order := array_remove(array[active_character_id], null)
+    || array_remove(v_pending, active_character_id)
+    || array(select id from unnest(completed) with ordinality acted(id, n) where id = any(v_eligible) order by n)
+    || v_defeated;
+  return next;
+end;
+$$;
+revoke execute on function public.battle_turn_state(public.battles) from public, anon, authenticated;
+
 create or replace function public.battle_record_to_json(p_battle public.battles)
 returns jsonb
 language sql
@@ -7583,8 +7639,12 @@ as $$
     'id', p_battle.id,
     'status', p_battle.status,
     'gridWidth', p_battle.grid_width,
-    'gridHeight', p_battle.grid_height
-  ) end
+    'gridHeight', p_battle.grid_height,
+    'roundNumber', turn.round_number,
+    'turnRevision', p_battle.turn_revision,
+    'activeCharacterId', turn.active_character_id,
+    'rosterOrder', turn.roster_order
+  ) end from public.battle_turn_state(p_battle) turn
 $$;
 
 create or replace function public.character_battle_attribute(p_character_id uuid, p_attribute_key text)
@@ -8508,7 +8568,7 @@ begin
 end;
 $$;
 
-grant execute on function public.battle_record_to_json(public.battles) to anon, authenticated;
+revoke execute on function public.battle_record_to_json(public.battles) from public, anon, authenticated;
 revoke execute on function public.character_battle_attribute(uuid, text),
   public.character_battle_resource_max(uuid, text) from public, anon, authenticated;
 revoke execute on function public.combatant_statuses_to_json(jsonb,jsonb),

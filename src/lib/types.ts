@@ -174,6 +174,7 @@ export type Character = {
   personalPassives: string;
   tokenColor: string;
   locationCityKey: string | null;
+  portraitRevision?: string;
   locationName: string;
   previousOwnerName?: string;
 };
@@ -548,6 +549,10 @@ export type Battle = {
   status: BattleStatus;
   gridWidth: number;
   gridHeight: number;
+  roundNumber: number;
+  turnRevision: number;
+  activeCharacterId: string | null;
+  rosterOrder: string[];
 };
 
 export type Combatant = {

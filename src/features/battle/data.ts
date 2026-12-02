@@ -29,7 +29,11 @@ export function normalizeBattle(value: unknown): Battle | null {
     id,
     status: source.status === 'ended' ? 'ended' : 'active',
     gridWidth: Math.max(5, numberFrom(source.gridWidth, 24)),
-    gridHeight: Math.max(5, numberFrom(source.gridHeight, 24))
+    gridHeight: Math.max(5, numberFrom(source.gridHeight, 24)),
+    roundNumber: Math.max(1, numberFrom(source.roundNumber, 1)),
+    turnRevision: Math.max(0, numberFrom(source.turnRevision, 0)),
+    activeCharacterId: typeof source.activeCharacterId === 'string' ? source.activeCharacterId : null,
+    rosterOrder: Array.isArray(source.rosterOrder) ? source.rosterOrder.filter((id): id is string => typeof id === 'string') : []
   };
 }
 

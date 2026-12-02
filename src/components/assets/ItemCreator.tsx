@@ -14,7 +14,7 @@ import { Modal } from '@/components/ui/Modal';
 import { normalizeLedgerPayload } from '@/features/characters/data';
 import { resolveBook, pagesFromBookContent } from '@/features/books/content';
 import { changeDesignType, eligibleDesignSlots, enhancementType, enchantmentType, halfUnitsAllowed, incompatibleDesignFields, itemDesignPayload,
-  itemDesignView, materialRelevant, stackChoiceAllowed, startItemDesign, type ItemDesign, type ItemDestination, type Persistence } from '@/features/catalog/itemDesign';
+  itemDesignView, stackChoiceAllowed, startItemDesign, type ItemDesign, type ItemDestination, type Persistence } from '@/features/catalog/itemDesign';
 import { ITEM_TYPES } from '@/features/inventory/data';
 import { rarityOptions } from '@/lib/utils/rarity';
 import type { Character, ClassTemplate, InventoryItem, ItemCatalogEntry, ItemRarity, ItemType, Spell } from '@/lib/types';
@@ -211,8 +211,6 @@ export function ItemCreator({
           {step==='properties' && <>
             <label>Description<TextAreaField aria-label="Description" rows={4} maxLength={1500} value={draft.notes} onChange={event => update({notes:event.target.value})} /></label>
             <div className="grid gap-2 sm:grid-cols-2">
-              {materialRelevant(draft.type) && <label>Material<TextField maxLength={80} value={draft.material} onChange={event => update({material:event.target.value})} /></label>}
-              {(permanent || materialRelevant(draft.type)) && <label>Category<TextField maxLength={80} value={draft.category} onChange={event => update({category:event.target.value})} /></label>}
               {halfUnitsAllowed(draft.type) && <label>Quantity units<SelectField value={draft.quantityStep} onChange={event => update({quantityStep:Number(event.target.value)})}><option value="1">Whole</option><option value="0.5">Half</option></SelectField></label>}
               {draft.type==='storage' && <label>Capacity<TextField type="number" min={1} max={500} value={draft.storageCapacity} onChange={event => update({storageCapacity:Number(event.target.value)})} /></label>}
             </div>

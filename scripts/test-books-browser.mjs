@@ -5,6 +5,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import sharp from 'sharp';
 import { booksDatabase,legacyBooks,id } from './test-support/books-database.mjs';
 import { bookLayoutSnapshot } from './test-support/book-layout-probe.mjs';
 
@@ -16,6 +17,12 @@ fs.mkdirSync(temporary);fs.copyFileSync(path.join(root,'scripts','test-support',
 const db=await booksDatabase();
 const scalar=async(sql,args=[])=>{const row=(await db.query(sql,args)).rows[0];return row ? Object.values(row)[0] : null;};
 let failNext=false,missingBookApi=false;const calls=[];
+const party=[{id:'ryl',name:'Rylas',kind:'player',locationName:'Calostrynn'},{id:'mage',name:'Mage',kind:'player',locationName:'Calostrynn'}];
+let portrait=null,travelRequest,turnRevision=0;
+const encounter=()=>({
+  battle:{id:'encounter',status:'active',gridWidth:8,gridHeight:8,roundNumber:1,turnRevision,activeCharacterId:turnRevision?'mage':'ryl',rosterOrder:turnRevision?['mage','ryl']:['ryl','mage']},
+  characters:party,combatants:party.map((entry,index)=>({id:`token-${entry.id}`,characterId:entry.id,battleId:'encounter',initiative:20-index,currentHp:20,x:index,y:0}))
+});
 const fixture=http.createServer(async(request,response)=>{
   response.setHeader('Content-Type','application/json');
   try{
@@ -27,6 +34,17 @@ const fixture=http.createServer(async(request,response)=>{
       if(missingBookApi){missingBookApi=false;throw Object.assign(new Error('Book API missing'),{code:'PGRST202'});}
       if(failNext){failNext=false;throw new Error('Simulated connection interruption. Your draft was not saved.');}
       data=await scalar('select public.save_library_book($1,$2,$3,$4::jsonb)',[args.p_session_token,args.p_product_id,args.p_vendor_id,JSON.stringify(args.p_patch)]);
+    }else if(name==='travel_campaign_party'){
+      travelRequest=args;data=args.p_character_ids.length;
+    }else if(name==='save_character_portrait'){
+      portrait=args.p_image;
+      if(portrait){const meta=await sharp(Buffer.from(portrait,'base64')).metadata();assert.deepEqual([meta.width,meta.height,meta.format],[384,384,'webp']);}
+      data={...party[0],portraitRevision:portrait?'fixture-version':null};
+    }else if(name==='get_character_portrait')data=portrait;
+    else if(name==='get_battle_room')data=encounter();
+    else if(name==='advance_battle_turn'){
+      assert.equal(args.p_expected_revision,turnRevision);assert.equal(args.p_expected_character_id,'ryl');
+      turnRevision++;data=encounter();
     }else throw new Error(`Unknown test RPC: ${name}`);
     response.end(JSON.stringify(data));
     }catch(error){response.statusCode=400;response.end(JSON.stringify({message:error.message,code:error.code ?? 'P0001'}));}
@@ -63,7 +81,7 @@ async function allText(){
       const {source,column}=await body.evaluate(node=>({source:Number(node.closest('[data-source-page]').dataset.sourcePage),column:Number(node.dataset.visibleColumn)}));
       if(!snapshots.has(source))snapshots.set(source,await body.evaluate(bookLayoutSnapshot));
       const snapshot=snapshots.get(source),leaf=snapshot.columns[column];assert(leaf,`Missing column ${column}`);
-      assert(leaf.glyphs.every(g=>g.x>=-1 && g.y>=-1 && g.x+g.width<=snapshot.width+1 && g.y+g.height<=snapshot.height+1),`Native column ${column} exceeds page bounds`);
+      assert(leaf.glyphs.every(g=>g.x>=-1 && g.y>=-snapshot.inkGutter && g.x+g.width<=snapshot.width+1 && g.y+g.height<=snapshot.height+snapshot.inkGutter),`Native column ${column} exceeds its visible ink area`);
       assert(!visited.has(`${source}:${column}`),'duplicated reading column');visited.add(`${source}:${column}`);
       pages.push({source,text:leaf.text});
     }
@@ -120,7 +138,7 @@ try{
     const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});await editor.click();
     await editor.press('Control+a');
     await editor.pressSequentially('The words in this paragraph should wrap naturally across the page without needing extra spaces or a manual line break.');
-    await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption('2');
+    await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption('1.18');
     await editor.press('Control+End');
     await editor.press('Enter');await editor.pressSequentially('New paragraph');
     await editor.press('Enter');await editor.press('Enter');await editor.pressSequentially('After blank line');
@@ -137,7 +155,7 @@ try{
     };
     const drafting=await editor.evaluate(measure);
     assert(drafting.wrapped>=2);
-    assert.deepEqual(drafting.spacings,['2','2','2','2']);
+    assert.deepEqual(drafting.spacings,['1.18','1.18','1.18','1.18']);
     assert.equal(drafting.paragraphs[2],'');
     assert(Math.abs(drafting.natural-drafting.enter)<.15,JSON.stringify(drafting));
     assert(Math.abs(drafting.natural-drafting.blank)<.15,JSON.stringify(drafting));
@@ -225,14 +243,15 @@ try{
     }
     const spacing=page.getByLabel('Page 1 line spacing',{exact:true});
     assert.deepEqual(await spacing.locator('option').allTextContents(),['1','2','3','4','5']);
-    for(const [preset,ratio] of [[1,1.52],[2,1.62],[3,1.72],[4,1.82],[5,1.92]]){
-      await spacing.selectOption(String(preset));
+    assert.equal(await spacing.inputValue(),'1.72');
+    for(const ratio of ['1.00','1.18','1.36','1.54','1.72']){
+      await spacing.selectOption(ratio);
       assert.equal(await size.inputValue(),'5');
-      assert.equal(await editor.locator(`p[data-book-spacing="${preset}"]`).first().evaluate(el=>Math.round(parseFloat(getComputedStyle(el).lineHeight)*100)/100),Math.round(16*ratio*100)/100);
+      assert.equal(await editor.locator(`p[data-book-spacing="${ratio}"]`).first().evaluate(el=>Math.round(parseFloat(getComputedStyle(el).lineHeight)*100)/100),Math.round(16*Number(ratio)*100)/100);
     }
     await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
     assert.equal(await page.locator('.book-read-body [data-book-size="5"]').first().evaluate(node=>getComputedStyle(node).fontSize),'20px');
-    await page.locator('.book-read-body p[data-book-spacing="5"]').first().waitFor();
+    await page.locator('.book-read-body p[data-book-spacing="1.72"]').first().waitFor();
     await page.reload();await readerReady();await page.getByRole('button',{name:'Edit Book',exact:true}).click();
     const word=await editor.evaluate(node=>{const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);const text=walker.nextNode();const range=document.createRange();range.setStart(text,0);range.setEnd(text,2);const r=range.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};});
     await page.mouse.move(word.x+.1,word.y+word.height/2);await page.mouse.down();await page.mouse.move(word.x+word.width-.1,word.y+word.height/2,{steps:6});await page.mouse.up();
@@ -262,7 +281,7 @@ try{
       await page.getByRole('button',{name:'Edit Book',exact:true}).click();
       const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});
       await editor.click();await editor.press('Control+a');
-      await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption(String(option));
+      await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption(option===1 ? '1.00' : '1.72');
       await page.locator('.book-writing-strip[aria-busy=false]').waitFor();
       const editedPages=Number(await page.locator('.book-writing-strip').first().getAttribute('data-rendered-pages'));
       await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
@@ -339,7 +358,49 @@ try{
       await page.screenshot({path:path.join(output,`mobile-editor-${width}.png`),fullPage:true});
     }
   });
-  assert.deepEqual(errors,[]);console.log(`Book browser checks passed: ${checks.length}. Isolated test books only.`);
+  await check('desktop and mobile party travel, portrait replacement controls, and rarity shine',async()=>{
+    await page.getByRole('button',{name:'Party fixture'}).click();
+    const legendary=page.locator('.rarity-legendary'),ascendant=page.locator('.rarity-ascendant');
+    const animation=node=>{const style=getComputedStyle(node,'::before');return [style.animationName,style.animationDuration,style.backgroundImage];};
+    const gold=await legendary.evaluate(animation),red=await ascendant.evaluate(animation);
+    assert.deepEqual(red.slice(0,2),gold.slice(0,2));assert.equal(red[0],'legendary-shimmer');
+    assert.notEqual(red[2],gold[2]);
+    await page.emulateMedia({reducedMotion:'reduce'});assert.equal((await ascendant.evaluate(animation))[0],'none');
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    const image=await sharp({create:{width:16,height:24,channels:3,background:'#6c3820'}}).png().toBuffer();
+    await page.getByRole('button',{name:'Change Profile Picture'}).click();
+    const dialog=page.getByRole('dialog');
+    await dialog.locator('input[type=file]').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:image});
+    await dialog.getByAltText('Portrait preview').waitFor();
+    await dialog.getByRole('button',{name:'Save portrait'}).click();
+    const avatar=page.locator('[data-test-avatar] img');await avatar.waitFor();
+    await wait(()=>avatar.evaluate(node=>node.complete&&node.naturalWidth===384),'returned optimized portrait');
+    await page.getByRole('button',{name:'Change Profile Picture'}).click();
+    await dialog.getByRole('button',{name:'Remove portrait'}).click();
+    await avatar.waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Party Travel'}).click();
+    await dialog.getByRole('checkbox',{name:/Mage/}).uncheck();
+    await dialog.getByRole('combobox').selectOption('velmora');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(await dialog.getByText('1 selected').count(),1);
+    await page.screenshot({path:path.join(output,'party-travel-mobile.png'),fullPage:true});
+    await dialog.getByRole('button',{name:'Confirm Travel'}).click();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(travelRequest.p_destination_key,'velmora');assert.deepEqual(travelRequest.p_character_ids,['ryl']);
+  });
+  await check('DM controls precede the roster and Next Turn moves the active participant to the top',async()=>{
+    await page.setViewportSize({width:1280,height:1000});
+    await page.goto(`${base}/book-test-fixture`);await page.getByRole('button',{name:'Battle fixture'}).click();
+    const controls=page.getByRole('heading',{name:/DM Controls/}),roster=page.getByRole('heading',{name:'Encounter Roster'});
+    await controls.waitFor();await roster.waitFor();
+    assert((await controls.boundingBox()).y < (await roster.boundingBox()).y);
+    await page.getByText("Round 1 · Rylas's turn").waitFor();
+    await page.getByRole('button',{name:'Next Turn'}).click();
+    await page.getByText("Round 1 · Mage's turn").waitFor();
+    assert.equal(turnRevision,1);
+    await page.screenshot({path:path.join(output,'rotating-encounter-desktop.png'),fullPage:true});
+  });
+  assert.deepEqual(errors,[]);console.log(`Browser checks passed: ${checks.length}. Isolated test data only.`);
 }catch(error){if(page){await page.screenshot({path:path.join(output,'failure.png'),fullPage:true}).catch(()=>{});fs.writeFileSync(path.join(output,'failure.html'),await page.content());}throw error;}
 finally{
   fs.writeFileSync(path.join(output,'next.log'),logs);fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({checks,errors},null,2));

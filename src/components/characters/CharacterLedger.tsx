@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowLeft, Loader2, Plus, RefreshCw, UserRound } from 'lucide-react';
+import { ArrowLeft, Loader2, MapPin, Plus, RefreshCw, UserRound } from 'lucide-react';
+import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
+import { PartyTravelDialog } from '@/components/characters/PartyTravelDialog';
 import { characterLevelFrameClass, LevelBadge } from '@/components/characters/LevelBadge';
 import { CharacterSheet } from '@/components/characters/CharacterSheet';
 import { Button } from '@/components/ui/Button';
@@ -43,6 +45,7 @@ export function CharacterLedger({ profile }: { profile: Profile }) {
   const [locationOptions, setLocationOptions] = useState<City[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [creating, setCreating] = useState(false);
+  const [traveling, setTraveling] = useState(false);
   const [draft, setDraft] = useState<CreationDraft>(EMPTY_DRAFT);
   const [assignmentCharacterId, setAssignmentCharacterId] = useState('');
   const [assignmentOwnerUserId, setAssignmentOwnerUserId] = useState('');
@@ -121,6 +124,8 @@ export function CharacterLedger({ profile }: { profile: Profile }) {
   }, [characters, profile.id]);
 
   const selectedCharacter = characters.find((entry) => entry.id === selectedId) ?? null;
+  const travelMembers = orderedCharacters.filter(character =>
+    character.kind === 'player' && character.ownerUserId && profileById.get(character.ownerUserId)?.role === 'player');
   const assignmentCharacter = characters.find((entry) => entry.id === assignmentCharacterId) ?? null;
 
   useEffect(() => {
@@ -226,12 +231,15 @@ export function CharacterLedger({ profile }: { profile: Profile }) {
         </>
       ) : (
         <Card>
-          <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="eyebrow">Character Ledger</p>
               <h2 className="mt-1 text-2xl font-black">Party roster</h2>
             </div>
             <div className="flex gap-2">
+              {isDm && <Button variant="secondary" disabled={loading || !travelMembers.length} onClick={() => setTraveling(true)}>
+                <MapPin size={16} className="mr-1 inline" /> Party Travel
+              </Button>}
               <Button variant="secondary" className="p-3" onClick={() => void loadLedger()} aria-label="Refresh ledger">
                 <RefreshCw size={17} />
               </Button>
@@ -334,9 +342,7 @@ export function CharacterLedger({ profile }: { profile: Profile }) {
                     className={`rounded-2xl border border-[var(--line)] bg-black/10 p-3 text-left transition hover:border-[var(--brass)] active:scale-[0.99] ${characterLevelFrameClass(character.level, 'ledger')}`}
                   >
                     <span className="flex items-center gap-3">
-                      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-white/20" style={{ background: character.tokenColor }}>
-                        <UserRound size={19} />
-                      </span>
+                      <CharacterAvatar character={character} className="h-11 w-11" />
                       <span className="min-w-0 flex-1">
                         <span className="flex min-w-0 items-center gap-2">
                           <span className="truncate font-black">{character.name}</span>
@@ -359,6 +365,8 @@ export function CharacterLedger({ profile }: { profile: Profile }) {
           )}
         </Card>
       )}
+      {isDm && traveling && <PartyTravelDialog characters={travelMembers} cities={locationOptions}
+        onClose={() => setTraveling(false)} onTravel={() => loadLedger(false)} />}
     </div>
   );
 }

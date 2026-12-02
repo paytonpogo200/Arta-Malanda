@@ -1,5 +1,5 @@
 import { Extension } from '@tiptap/react';
-import { BOOK_LINE_SPACINGS } from '@/features/books/content';
+import { isBookLineSpacing } from '@/features/books/content';
 
 export const LineSpacing = Extension.create({
   name:'lineSpacing',
@@ -9,8 +9,9 @@ export const LineSpacing = Extension.create({
       attributes:{lineSpacing:{
         default:null,
         parseHTML:element=>{
-          const value=Number(element.getAttribute('data-book-spacing'));
-          return BOOK_LINE_SPACINGS.find(spacing=>spacing===value)??null;
+          const raw=element.getAttribute('data-book-spacing');
+          const value=raw && /^[1-5]$/.test(raw) ? Number(raw) : raw;
+          return isBookLineSpacing(value) ? value : null;
         },
         renderHTML:attributes=>attributes.lineSpacing == null ? {} : {'data-book-spacing':attributes.lineSpacing}
       }}

@@ -1,7 +1,9 @@
 'use client';
 
 import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Heart, Loader2, MapPin, Save, Shield, Sparkles, Trash2, UserRound, WandSparkles } from 'lucide-react';
+import { Heart, ImagePlus, Loader2, MapPin, Save, Shield, Sparkles, Trash2, UserRound, WandSparkles } from 'lucide-react';
+import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
+import { PortraitDialog } from '@/components/characters/PortraitDialog';
 import { characterLevelFrameClass, LevelBadge } from '@/components/characters/LevelBadge';
 import { Button } from '@/components/ui/Button';
 import { Card, SoftCard } from '@/components/ui/Card';
@@ -73,6 +75,7 @@ function isJurshBlacksmith(character: Character, profiles: CampaignProfile[]) {
 
 export const CharacterSheet = memo(function CharacterSheet({ character, profile, profiles, classes, characters, locationOptions, onSaved, onDeleted }: CharacterSheetProps) {
   const [editing, setEditing] = useState(false);
+  const [editingPortrait, setEditingPortrait] = useState(false);
   const [draft, setDraft] = useState(character);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [inventoryRefreshSignal, setInventoryRefreshSignal] = useState(0);
@@ -203,12 +206,12 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
 
   return (
     <div className="space-y-4">
+      {(isDm || owned) && editingPortrait && <PortraitDialog key={character.id} character={character}
+        onSaved={onSaved} onClose={() => setEditingPortrait(false)} />}
       <Card className={characterLevelFrameClass(character.level, editing ? 'sheet-edit' : 'sheet')}>
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-start gap-3">
-            <div className="grid h-14 w-14 shrink-0 place-items-center rounded-full border border-white/20" style={{ background: character.tokenColor }}>
-              <UserRound size={24} />
-            </div>
+            <CharacterAvatar character={character} className="h-14 w-14" fallback={<UserRound size={24} />} />
             <div>
               <p className="eyebrow">{owned ? 'Controlled character' : 'Campaign character'}</p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -225,6 +228,9 @@ export const CharacterSheet = memo(function CharacterSheet({ character, profile,
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            {!editing && (isDm || owned) && <Button variant="secondary" type="button" onClick={() => setEditingPortrait(true)}>
+              <ImagePlus size={16} className="mr-1 inline" /> Change Profile Picture
+            </Button>}
             {isDm && (editing ? (
               <>
                 <Button variant="secondary" type="button" disabled={saving} onClick={() => { setDraft(character); setEditing(false); }}>Cancel</Button>

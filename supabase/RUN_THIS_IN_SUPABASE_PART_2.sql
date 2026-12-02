@@ -11562,6 +11562,106 @@ grant execute on function public.cancel_campaign_session(text,uuid,integer) to a
 grant execute on function public.save_campaign_rsvp(text,uuid,integer,text) to anon,authenticated;
 -- AVAILABILITY_AND_SESSIONS_END
 
+create or replace function public.travel_campaign_party(p_session_token text, p_character_ids uuid[], p_destination_key text)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_location record;
+  v_invalid text;
+  v_count integer;
+begin
+  perform public.require_dm_profile(p_session_token);
+  if coalesce(cardinality(p_character_ids), 0) not between 1 and 100 or nullif(trim(p_destination_key), '') is null then
+    raise exception 'Choose a destination and at least one party member.';
+  end if;
+  select * into v_location from public.resolve_character_location(p_destination_key, null);
+  perform 1 from public.characters where id = any(p_character_ids) order by id for update;
+  select string_agg(coalesce(c.name, 'Unknown character'), ', ' order by c.name) into v_invalid
+  from (select distinct id from unnest(p_character_ids) ids(id)) input
+  left join public.characters c on c.id = input.id
+  left join public.profiles owner on owner.id = c.owner_user_id
+  where c.kind is distinct from 'player'::public.character_kind or owner.role is distinct from 'player'::public.user_role;
+  if v_invalid is not null then raise exception 'These characters are no longer eligible for party travel: %.', v_invalid; end if;
+  update public.characters set location_city_key = v_location.location_city_key, location_name = v_location.location_name
+  where id = any(p_character_ids)
+    and (location_city_key, location_name) is distinct from (v_location.location_city_key, v_location.location_name);
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+create or replace function public.save_character_portrait(p_session_token text, p_character_id uuid, p_image text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_profile public.profiles := public.profile_from_campaign_session(p_session_token);
+  v_character public.characters%rowtype;
+  v_image bytea;
+begin
+  if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
+  select * into v_character from public.characters where id = p_character_id for update;
+  if v_character.id is null or (v_profile.role <> 'dm' and v_character.owner_user_id is distinct from v_profile.id) then
+    raise exception 'You may only change a portrait for a character you manage.';
+  end if;
+  if p_image is null then
+    delete from public.character_portraits where character_id = p_character_id;
+  else
+    if length(p_image) > 349528 then raise exception 'Portrait is too large.'; end if;
+    v_image := decode(p_image, 'base64');
+    if octet_length(v_image) not between 32 and 262144
+      or substring(v_image from 1 for 4) <> decode('52494646','hex')
+      or substring(v_image from 9 for 8) <> decode('5745425056503820','hex')
+      or substring(v_image from 24 for 7) <> decode('9d012a80018001','hex')
+    then raise exception 'Upload an optimized portrait through the character sheet.'; end if;
+    insert into public.character_portraits(character_id, image) values (p_character_id, v_image)
+    on conflict (character_id) do update set image = excluded.image, revision = gen_random_uuid();
+  end if;
+  perform public.touch_app_live_update('characters', p_character_id::text);
+  return public.character_record_to_json(v_character);
+end;
+$$;
+
+create or replace function public.get_character_portrait(p_session_token text, p_character_id uuid, p_revision uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select replace(encode(portrait.image, 'base64'), E'\n', '')
+  from public.profile_from_campaign_session(p_session_token) viewer
+  join public.character_portraits portrait on portrait.character_id = p_character_id and portrait.revision = p_revision
+  join public.characters c on c.id = portrait.character_id
+  left join public.profiles owner on owner.id = c.owner_user_id
+  where viewer.id is not null and (viewer.role = 'dm' or owner.role is distinct from 'dm')
+$$;
+
+create or replace function public.advance_battle_turn(p_session_token text, p_battle_id uuid, p_expected_revision int, p_expected_character_id uuid)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_battle public.battles%rowtype;
+  v_turn record;
+  v_next record;
+begin
+  perform public.require_dm_profile(p_session_token);
+  select * into v_battle from public.battles where id = p_battle_id and status = 'active' for update;
+  if not found then raise exception 'That encounter is no longer active.'; end if;
+  select * into v_turn from public.battle_turn_state(v_battle);
+  if v_turn.active_character_id is null or v_turn.active_character_id is distinct from p_expected_character_id
+    or v_battle.turn_revision is distinct from p_expected_revision then
+    raise exception 'The active turn changed. Refresh the battlefield and try again.' using errcode = '40001';
+  end if;
+  v_battle.round_number := v_turn.round_number;
+  v_battle.turn_completed := array_append(v_turn.completed, v_turn.active_character_id);
+  v_battle.turn_character_id := null;
+  select * into v_next from public.battle_turn_state(v_battle);
+  update public.battles set round_number = v_next.round_number, turn_completed = v_next.completed,
+    turn_character_id = v_next.active_character_id, turn_revision = turn_revision + 1
+  where id = v_battle.id;
+  return public.get_battle_room(p_session_token);
+end;
+$$;
+
+revoke all on function public.travel_campaign_party(text,uuid[],text), public.save_character_portrait(text,uuid,text),
+  public.get_character_portrait(text,uuid,uuid), public.advance_battle_turn(text,uuid,int,uuid) from public,anon,authenticated;
+grant execute on function public.travel_campaign_party(text,uuid[],text) to anon,authenticated;
+grant execute on function public.save_character_portrait(text,uuid,text) to anon,authenticated;
+grant execute on function public.get_character_portrait(text,uuid,uuid) to anon,authenticated;
+grant execute on function public.advance_battle_turn(text,uuid,int,uuid) to anon,authenticated;
+
 -- Inspect final locations, not the transient slots used during swaps.
 create constraint trigger reconcile_additional_storage_trigger
 after insert or update or delete on public.inventory_items deferrable initially deferred

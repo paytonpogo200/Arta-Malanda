@@ -9,7 +9,7 @@ import { LineSpacing } from './LineSpacing';
 import { BookCanvas, BookPaper, pageDocument, useBookColumns } from './BookLayout';
 import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, Check, Eraser, Italic, List, ListOrdered, Plus, Redo2, Trash2, Underline, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { BOOK_FONT_SIZES, BOOK_LINE_SPACINGS, COVER_PRESETS, clearBookDraft, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
+import { BOOK_FONT_SIZES, BOOK_LINE_SPACINGS, COVER_PRESETS, bookLineSpacingRatio, clearBookDraft, pageText, readBookData, type BookData, type BookNode, type BookPage } from '@/features/books/content';
 
 function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { page: BookPage; index: number; onChange: (page: BookPage) => void; autoFocus: boolean; firstPage:number; onCount:(count:number)=>void }) {
   const callback = useRef(onChange); const original = useRef(page);
@@ -30,6 +30,8 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
   const countCallback=useRef(onCount);useEffect(()=>{countCallback.current=onCount;},[onCount]);
   useEffect(()=>{if(ready)countCallback.current(layout.count);},[layout.count,ready]);
   if (!editor) return <div className="book-editor-content" aria-busy="true" />;
+  const spacingRatio = bookLineSpacingRatio(editor.state.selection.$from.parent.attrs.lineSpacing);
+  const selectableSpacing = BOOK_LINE_SPACINGS.find(value => value === spacingRatio);
   const tools = [
     { name: 'Bold', icon: Bold, active: editor.isActive('bold'), run: () => editor.chain().focus().toggleBold().run() },
     { name: 'Italic', icon: Italic, active: editor.isActive('italic'), run: () => editor.chain().focus().toggleItalic().run() },
@@ -51,8 +53,9 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
       else editor.chain().focus().setMark('fontSize',{size}).run();
     }}>{BOOK_FONT_SIZES.map(size=><option key={size} value={size}>{size}</option>)}</select></label>
     <label className="book-font-size">Line Spacing<select aria-label={`Page ${index+1} line spacing`}
-      value={editor.state.selection.$from.parent.attrs.lineSpacing ?? 3} onChange={event=>{
-        const picked=Number(event.target.value);
+      value={selectableSpacing ?? ''} onChange={event=>{
+        const picked=BOOK_LINE_SPACINGS.find(value => value === event.target.value);
+        if (!picked) return;
         const {from,to}=editor.state.selection;
         const transaction=editor.state.tr;
         editor.state.doc.nodesBetween(from,to,(node,pos)=>{
@@ -60,7 +63,7 @@ function PageEditor({ page, index, onChange, autoFocus, firstPage, onCount }: { 
         });
         if(transaction.docChanged) editor.view.dispatch(transaction);
         editor.commands.focus();
-      }}>{BOOK_LINE_SPACINGS.map(spacing=><option key={spacing} value={spacing}>{spacing}</option>)}</select></label>
+      }}>{!selectableSpacing && <option value="" hidden disabled>Saved ({spacingRatio})</option>}{BOOK_LINE_SPACINGS.map((spacing,index)=><option key={spacing} value={spacing}>{index + 1}</option>)}</select></label>
     {tools.map(({ name, icon: Icon, run, ...tool }) => <button key={name} type="button" title={name} aria-label={name} aria-pressed={'active' in tool ? tool.active : undefined} disabled={'disabled' in tool ? tool.disabled : false} onMouseDown={(event) => event.preventDefault()} onClick={run}><Icon size={17} /></button>)}
   </div><BookCanvas revision={String(layout.count)}><div className="book-writing-strip" data-rendered-pages={layout.count} aria-busy={!ready} style={{width:`calc(${layout.count} * var(--book-page-width))`}}><div className="book-writing-paper" aria-hidden="true">{Array.from({length:layout.count},(_,column)=><BookPaper key={column} number={firstPage+column} blank={!layout.occupied.includes(column)} />)}</div><div className="book-writing-text" ref={body}><EditorContent editor={editor} /></div></div></BookCanvas></div>;
 }

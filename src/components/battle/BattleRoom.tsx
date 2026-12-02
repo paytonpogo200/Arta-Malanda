@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Clock3, CopyPlus, Eye, FlaskConical, Heart, Loader2, Plus, ShieldAlert, ShieldCheck, Sparkles, Swords, Trash2, UserRound, XCircle } from 'lucide-react';
 import { BattleMap } from '@/components/battle/BattleMap';
 import { CombatStatusBadges } from '@/components/battle/CombatStatusBadges';
+import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
 import { characterLevelFrameClass, LevelBadge } from '@/components/characters/LevelBadge';
 import { InventoryPanel } from '@/components/inventory/InventoryPanel';
 import { SpellsPanel } from '@/components/spells/SpellsPanel';
@@ -109,6 +110,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
   const [room, setRoom] = useState<BattleRoomPayload>(EMPTY_ROOM);
   const tilePaintWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const tilePaintRevisionRef = useRef(0);
+  const advancingTurn = useRef(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedCombatantId, setSelectedCombatantId] = useState<string | null>(null);
   const [bestiaryEntityId, setBestiaryEntityId] = useState('');
@@ -142,13 +144,16 @@ export function BattleRoom({ profile }: { profile: Profile }) {
   }), [tokens]);
   const rosterTokens = useMemo(() => {
     const listedCharacters = new Set<string>();
-    return orderedTokens.filter((entry) => {
+    const unique = orderedTokens.filter((entry) => {
       if (listedCharacters.has(entry.characterId)) return false;
       listedCharacters.add(entry.characterId);
       return true;
     });
-  }, [orderedTokens]);
-  const selectedCombatant = room.combatants.find((entry) => entry.id === selectedCombatantId) ?? null;
+    const position = new Map(room.battle?.rosterOrder.map((id, index) => [id, index]));
+    return unique.sort((a, b) => (position.get(a.characterId) ?? Infinity) - (position.get(b.characterId) ?? Infinity));
+  }, [orderedTokens, room.battle?.rosterOrder]);
+  const activeCombatant = rosterTokens.find(entry => entry.characterId === room.battle?.activeCharacterId);
+  const selectedCombatant = room.combatants.find((entry) => entry.id === selectedCombatantId) ?? activeCombatant ?? null;
   const selectedCharacter = selectedCombatant ? characterById.get(selectedCombatant.characterId) ?? null : null;
   const playerViewTokens = useMemo(() => orderedTokens.filter((entry) => entry.character?.kind === 'player'), [orderedTokens]);
   const myCombatants = useMemo(() => playerViewTokens.filter((entry) => entry.character?.ownerUserId === profile.id), [playerViewTokens, profile.id]);
@@ -183,7 +188,8 @@ export function BattleRoom({ profile }: { profile: Profile }) {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error ?? 'Battlefield could not be loaded.');
       const normalized = normalizeBattleRoomPayload(payload);
-      setRoom(normalized);
+      setRoom(current => current.battle && normalized.battle?.id === current.battle.id
+        && normalized.battle.turnRevision < current.battle.turnRevision ? current : normalized);
       setBestiaryEntityId((current) => current || normalized.bestiary[0]?.id || '');
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Battlefield could not be loaded.');
@@ -376,6 +382,34 @@ export function BattleRoom({ profile }: { profile: Profile }) {
     setBestiaryEntityId((current) => current || normalized.bestiary[0]?.id || '');
   }
 
+  async function nextTurn() {
+    const battle = room.battle;
+    if (!canUseDmTools || saving || advancingTurn.current || !battle?.activeCharacterId) return;
+    advancingTurn.current = true;
+    setSaving(true);
+    setError('');
+    setStatusNotice('');
+    try {
+      const response = await fetch('/api/battle/turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ battleId: battle.id, characterId: battle.activeCharacterId, revision: battle.turnRevision })
+      });
+      if (response.status === 409) {
+        await loadRoom(false);
+        setError('The active turn changed. Check the roster and try again.');
+        return;
+      }
+      await replaceRoomFromResponse(response, 'The turn could not be advanced.');
+      setSelectedCombatantId(null);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The turn could not be advanced.');
+    } finally {
+      advancingTurn.current = false;
+      setSaving(false);
+    }
+  }
+
   async function setTerrain(cells: { x: number; y: number }[]) {
     if (!canUseDmTools || !cells.length) return;
     try {
@@ -522,7 +556,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
                 const chosen = selectedIds.includes(character.id);
                 return (
                   <button key={character.id} onClick={() => toggleParticipant(character.id)} className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${characterLevelFrameClass(character.level, 'ledger')} ${chosen ? 'border-[var(--brass)] bg-[#d1a85b0e]' : 'border-[var(--line)] bg-black/10'}`}>
-                    <span className="grid h-10 w-10 place-items-center rounded-full border border-white/20 font-black" style={{ background: character.tokenColor }}>{character.name[0]}</span>
+                    <CharacterAvatar character={character} className="h-10 w-10 font-black" fallback={character.name[0]} />
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-black">{character.name}</span>
@@ -589,9 +623,33 @@ export function BattleRoom({ profile }: { profile: Profile }) {
         onTilePaintClear={clearBattleTilePaint}
       />
 
+      {canUseDmTools && selectedCombatant && selectedCharacter && (
+        <Card>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2"><ShieldAlert size={18} className="text-[var(--brass)]" /><h3 className="font-black">DM Controls - {selectedCharacter.name}</h3></div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" className="px-3 py-2 text-xs" disabled={saving || !activeCombatant} onClick={() => void nextTurn()}>Next Turn</Button>
+              <Button variant="danger" className="px-3 py-2 text-xs" disabled={saving} onClick={() => openStatusEditor()}><Plus className="mr-1 inline" size={13} /> Add Buff/Debuff</Button>
+              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void updateCombatantStatuses(selectedCombatant, 'start-turn')}><Clock3 className="mr-1 inline" size={13} /> Start Turn</Button>
+              {selectedCharacter.name.trim().toLowerCase() === 'the malignant neoplasm' && <Button variant="teal" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void splitCombatant(selectedCombatant)}><CopyPlus className="mr-1 inline" size={13} /> Split</Button>}
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <CombatantStatField label="Health" icon={<Heart className="mr-1 inline" size={11} />} toneClass="text-[var(--red)]" value={selectedCombatant.currentHp} onCommit={(currentHp) => updateCombatant(selectedCombatant, { currentHp })} />
+            <CombatantStatField label="Mana" icon={<Sparkles className="mr-1 inline" size={11} />} toneClass="text-[var(--blue)]" value={selectedCombatant.currentMana} onCommit={(currentMana) => updateCombatant(selectedCombatant, { currentMana })} />
+            <CombatantStatField label="Initiative" toneClass="text-[var(--muted)]" value={selectedCombatant.initiative ?? 1} min={1} max={20} onCommit={(initiative) => updateCombatant(selectedCombatant, { initiative })} />
+          </div>
+          {!!selectedCombatant.statuses.length && <div className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3"><p className="mb-2 text-[10px] font-black uppercase tracking-wide text-[var(--muted)]">Active effects - tap a timed effect to edit its duration</p><CombatStatusBadges statuses={selectedCombatant.statuses} onStatusClick={openStatusEditor} /></div>}
+          {statusNotice && <p className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm font-bold text-[var(--paper)]">{statusNotice}</p>}
+        </Card>
+      )}
+
       <Card>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h3 className="font-black">Encounter Roster</h3>
+          <div>
+            <h3 className="font-black">Encounter Roster</h3>
+            <p className="text-sm text-[var(--muted)]">Round {room.battle.roundNumber}{activeCombatant?.character ? ` · ${activeCombatant.character.name}'s turn` : ''}</p>
+          </div>
           {canUseDmTools && (
             <Button variant="danger" disabled={saving} onClick={endBattle}><XCircle className="mr-2 inline" size={16} /> End encounter</Button>
           )}
@@ -614,7 +672,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
             </div>
           </div>
         )}
-        <div className="grid gap-2 sm:grid-cols-2">
+         <div className="grid gap-2 sm:grid-cols-2">
           {rosterTokens.map((entry) => {
             const character = entry.character;
             const sheetStats = character ? characterSheetStats(character) : null;
@@ -625,6 +683,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
                     <span className="min-w-0 flex items-center gap-2">
                       <span className="truncate font-black">{character?.name ?? 'Unknown'}</span>
                       <LevelBadge level={character?.level} compact />
+                      {entry.characterId === room.battle?.activeCharacterId && <span className="shrink-0 text-xs font-black text-[var(--teal)]">Active</span>}
                       <span className="shrink-0 rounded-md border border-[var(--line)] bg-black/25 px-2 py-1 text-[10px] font-black uppercase tracking-wide text-[var(--muted)]">{character?.className ?? 'Adventurer'}</span>
                     </span>
                   </div>
@@ -660,26 +719,6 @@ export function BattleRoom({ profile }: { profile: Profile }) {
           })}
         </div>
       </Card>
-
-      {canUseDmTools && selectedCombatant && selectedCharacter && (
-        <Card>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2"><ShieldAlert size={18} className="text-[var(--brass)]" /><h3 className="font-black">DM Controls - {selectedCharacter.name}</h3></div>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="danger" className="px-3 py-2 text-xs" disabled={saving} onClick={() => openStatusEditor()}><Plus className="mr-1 inline" size={13} /> Add Buff/Debuff</Button>
-              <Button variant="primary" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void updateCombatantStatuses(selectedCombatant, 'start-turn')}><Clock3 className="mr-1 inline" size={13} /> Start Turn</Button>
-              {selectedCharacter.name.trim().toLowerCase() === 'the malignant neoplasm' && <Button variant="teal" className="px-3 py-2 text-xs" disabled={saving} onClick={() => void splitCombatant(selectedCombatant)}><CopyPlus className="mr-1 inline" size={13} /> Split</Button>}
-            </div>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-3">
-            <CombatantStatField label="Health" icon={<Heart className="mr-1 inline" size={11} />} toneClass="text-[var(--red)]" value={selectedCombatant.currentHp} onCommit={(currentHp) => updateCombatant(selectedCombatant, { currentHp })} />
-            <CombatantStatField label="Mana" icon={<Sparkles className="mr-1 inline" size={11} />} toneClass="text-[var(--blue)]" value={selectedCombatant.currentMana} onCommit={(currentMana) => updateCombatant(selectedCombatant, { currentMana })} />
-            <CombatantStatField label="Initiative" toneClass="text-[var(--muted)]" value={selectedCombatant.initiative ?? 1} min={1} max={20} onCommit={(initiative) => updateCombatant(selectedCombatant, { initiative })} />
-          </div>
-          {!!selectedCombatant.statuses.length && <div className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3"><p className="mb-2 text-[10px] font-black uppercase tracking-wide text-[var(--muted)]">Active effects - tap a timed effect to edit its duration</p><CombatStatusBadges statuses={selectedCombatant.statuses} onStatusClick={openStatusEditor} /></div>}
-          {statusNotice && <p className="mt-3 rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm font-bold text-[var(--paper)]">{statusNotice}</p>}
-        </Card>
-      )}
 
       {viewedCombatant && viewedCharacter && (
         <div className="space-y-4">

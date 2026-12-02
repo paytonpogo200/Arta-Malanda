@@ -25,5 +25,5 @@ export function bookLayoutSnapshot(root) {
     [...node.childNodes].forEach((child,index)=>{if(blocks && index)append('\n');visit(child);});
   }
   visit(root);
-  return {width,height,step,columns};
+  return {width,height,step,inkGutter:parseFloat(style.getPropertyValue('--book-ink-gutter')) || 0,columns};
 }

@@ -338,6 +338,7 @@ h3,
   --book-page-padding: 1.75rem;
   --book-inner-padding: 1.3rem;
   --book-text-height: 25rem;
+  --book-ink-gutter: 8px;
   --book-text-width: calc(var(--book-page-width) - 2 * var(--book-page-padding) - 2 * var(--book-inner-padding) - 1px);
   --book-page-height: calc(var(--book-text-height) + 2 * var(--book-page-padding) + 2 * var(--book-inner-padding) + .7rem + 1.125rem);
 }
@@ -550,9 +551,13 @@ h3,
 .book-rich-text [data-book-size="5"] { font-size: 1.25rem; }
 .book-rich-text [data-book-spacing="1"] { --book-line-spacing: 1.52; }
 .book-rich-text [data-book-spacing="2"] { --book-line-spacing: 1.62; }
-.book-rich-text [data-book-spacing="3"] { --book-line-spacing: 1.72; }
+.book-rich-text :is([data-book-spacing="3"], [data-book-spacing="1.72"]) { --book-line-spacing: 1.72; }
 .book-rich-text [data-book-spacing="4"] { --book-line-spacing: 1.82; }
 .book-rich-text [data-book-spacing="5"] { --book-line-spacing: 1.92; }
+.book-rich-text [data-book-spacing="1.00"] { --book-line-spacing: 1; }
+.book-rich-text [data-book-spacing="1.18"] { --book-line-spacing: 1.18; }
+.book-rich-text [data-book-spacing="1.36"] { --book-line-spacing: 1.36; }
+.book-rich-text [data-book-spacing="1.54"] { --book-line-spacing: 1.54; }
 .book-rich-text :is(p, h1, h2, h3)[data-book-spacing] { line-height: var(--book-line-spacing); }
 .book-rich-text, .book-rich-text * { user-select: text; -webkit-user-select: text; }
 .book-rich-text h1, .book-rich-text h2, .book-rich-text h3 { font-family: Georgia,serif; line-height: 1.25; font-weight: 700; margin: .2rem 0 .75rem; break-after: avoid; }
@@ -561,8 +566,13 @@ h3,
 .book-rich-text strong { font-weight: 700; }.book-rich-text em { font-style: italic; }.book-rich-text u { text-decoration: underline; text-underline-offset: 2px; }
 .book-flow-columns { width: var(--book-text-width); height: var(--book-text-height); column-width: var(--book-text-width); column-gap: calc(var(--book-page-width) - var(--book-text-width)); column-fill: auto; overflow: visible; }
 .book-flow-columns p { orphans: 1; widows: 1; }.book-flow-columns li { break-inside: auto; }
-/* A reader window selects one already-flowed native column, not truncated text. */
-.book-column-window { width: var(--book-text-width); height: var(--book-text-height); overflow: hidden; }
+/* Tight leading can put glyph ink just outside the line box. Keep that ink
+   in the page margins while still clipping the adjacent columns horizontally. */
+.book-column-window {
+  width: var(--book-text-width);
+  height: var(--book-text-height);
+  clip-path: inset(calc(-1 * var(--book-ink-gutter)) 0 calc(-1 * var(--book-ink-gutter)) 0);
+}
 .book-reader[aria-busy=true] .book-spread { visibility: hidden; }
 .book-measure { position: fixed; top: 0; left: -100000px; width: var(--book-text-width); height: auto; visibility: hidden; pointer-events: none; contain: layout style; }
 .book-canvas { min-width: 0; }.book-canvas-tools { display: flex; justify-content: flex-end; height: 28px; color: var(--paper); }.book-canvas-tools button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 4px; }.book-canvas-tools button:disabled { opacity: .35; }.book-canvas-tools button:focus-visible { outline: 2px solid var(--brass); }
@@ -857,6 +867,7 @@ h3,
 }
 
 .rarity-legendary::before,
+.rarity-ascendant::before,
 .rarity-mythical::before {
   content: '';
   position: absolute;
@@ -869,11 +880,12 @@ h3,
   will-change: background-position, opacity;
 }
 
-.rarity-legendary::before {
+.rarity-legendary::before,
+.rarity-ascendant::before {
   opacity: .34;
-  background:
+  background: var(--rarity-shine,
     linear-gradient(112deg, transparent 0%, rgba(255, 238, 177, .08) 24%, rgba(255, 224, 154, .58) 44%, rgba(255, 209, 102, .24) 56%, transparent 76%),
-    linear-gradient(120deg, #8f5615, #e0a64e, #ffe09a, #9b641c, #d18b2c, #8f5615);
+    linear-gradient(120deg, #8f5615, #e0a64e, #ffe09a, #9b641c, #d18b2c, #8f5615));
   background-size: 260% 260%, 320% 320%;
   animation: legendary-shimmer 9.5s ease-in-out infinite;
 }
@@ -887,6 +899,8 @@ h3,
 }
 
 .rarity-ascendant {
+  --rarity-shine: linear-gradient(112deg, transparent 0%, #a8524614 24%, #c65e4e94 44%, #98352a3d 56%, transparent 76%),
+    linear-gradient(120deg, #241416, #6e1820, #a64336, #31171a, #791f25, #241416);
   border-color: var(--ascendant-edge);
   background: linear-gradient(132deg, #57131b 0%, #6d1a23 21%, #47131a 43%, #220c11 74%, #431118 100%);
   box-shadow: inset 0 1px 0 #cd615744, inset 0 0 0 1px #a6272733;
@@ -1006,6 +1020,7 @@ h3,
 
 @media (prefers-reduced-motion: reduce) {
   .rarity-legendary::before,
+  .rarity-ascendant::before,
   .rarity-mythical::before,
   .inventory-enchanted::after,
   .inventory-enhanced::after {
