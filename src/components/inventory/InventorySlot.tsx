@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { memo } from 'react';
 import { Plus } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -26,7 +27,7 @@ export const InventorySlot = memo(function InventorySlot({
   onOpen: () => void;
   onDropItem: (itemId: string) => void;
 }) {
-  const itemLabel = item?.displayName || item?.name || '';
+  const itemLabel = item ? itemDisplayName(item) : '';
   const nameClass = item && itemLabel.length > 28
     ? 'line-clamp-5 text-[9px] leading-[0.72rem]'
     : item && itemLabel.length > 18

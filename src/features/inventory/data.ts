@@ -1,3 +1,4 @@
+import { readExaltedWeapon } from '@/features/catalog/exaltedWeapon';
 import type { Character, CurrencyUnit, EffectiveStats, InventoryItem, ItemType, LoadoutSlot, WalletBalance } from '@/lib/types';
 import { normalizeEffectiveStats, normalizeEquipmentEffects, normalizeFlatModifiers } from '@/features/inventory/equipmentEffects';
 import { normalizeAbilities } from '@/features/catalog/itemMetadata';
@@ -80,7 +81,7 @@ export function normalizeInventoryItem(value: unknown): InventoryItem {
     modifiers: normalizeFlatModifiers(source.modifiers),
     effects: normalizeEquipmentEffects(source.effects ?? (source.modifiers as Record<string, unknown> | undefined)?.effects),
     abilities: normalizeAbilities(source.abilities),
-    legendaryWeapon: typeof source.legendaryWeapon==='boolean' ? source.legendaryWeapon : undefined,
+    exaltedWeapon: readExaltedWeapon(source),
     category: source.category ? String(source.category) : undefined,
     enchantment: source.enchantment ? String(source.enchantment) : undefined,
     runeName: source.runeName ? String(source.runeName) : undefined,
@@ -123,7 +124,7 @@ export function inventoryItemsCanStack(a: InventoryItem, b: InventoryItem) {
     && JSON.stringify(a.modifiers) === JSON.stringify(b.modifiers)
     && JSON.stringify(a.effects ?? []) === JSON.stringify(b.effects ?? [])
     && JSON.stringify(a.abilities ?? []) === JSON.stringify(b.abilities ?? [])
-    && a.legendaryWeapon === b.legendaryWeapon && a.visualIcon === b.visualIcon
+    && a.exaltedWeapon === b.exaltedWeapon && a.visualIcon === b.visualIcon
     && a.category === b.category && a.quantityStep === b.quantityStep
     && JSON.stringify(a.properties ?? []) === JSON.stringify(b.properties ?? []);
 }

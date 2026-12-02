@@ -11,6 +11,6 @@ export function normalizeItemRarity(value: unknown): ItemRarity {
   return rarityOptions.includes(value as ItemRarity) ? value as ItemRarity : 'Common';
 }
 
-export function hasLegendaryWeaponEligibility(type: string, rarity: ItemRarity) {
+export function hasExaltedWeaponEligibility(type: string, rarity: ItemRarity) {
   return type === 'weapon' && (rarity === 'Legendary' || rarity === 'Ascendant');
 }

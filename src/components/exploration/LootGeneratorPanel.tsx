@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Compass, Dice6, Gift, Loader2, RefreshCw } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -296,7 +297,7 @@ export function LootGeneratorPanel() {
                   <div className="flex flex-wrap items-start gap-3">
                     <span className="rounded-xl border border-[var(--line)] bg-black/20 p-2 text-[var(--brass)]"><ItemIcon type={drop.type} size={18} /></span>
                     <span className="min-w-0 flex-1">
-                      <span className="block break-words font-black">#{drop.rollNumber} {drop.name}</span>
+                      <span className="block break-words font-black">#{drop.rollNumber} {itemDisplayName(drop)}</span>
                       <span className="mt-1 block text-xs uppercase tracking-wide text-[var(--muted)]">{drop.rarity}; {drop.type}; {drop.remaining}/{drop.quantity} left</span>
                     </span>
                   </div>

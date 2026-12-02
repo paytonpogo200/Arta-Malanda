@@ -1,6 +1,7 @@
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { equipmentModifierDocument, supportsEquipmentEffects } from '@/features/inventory/equipmentEffects';
 import { normalizeInventoryItem } from '@/features/inventory/data';
-import { hasLegendaryWeaponEligibility } from '@/lib/utils/rarity';
+import { hasExaltedWeaponEligibility } from '@/lib/utils/rarity';
 import type { InventoryItem, ItemCatalogEntry, ItemType, LoadoutSlot, Spell } from '@/lib/types';
 import type { BookData } from '@/features/books/content';
 
@@ -29,14 +30,14 @@ export function startItemDesign(mode: 'create' | 'edit' | 'duplicate', source?: 
     id:'', key:'', name:'', type:'misc', rarity:'Common', active:true,
     category:'', properties:[], quantityStep:1, stackable:true, defaultModifiers:{}, material:'',
     isTwoHanded:false, storageCapacity:0, notes:'', canBeEnhanced:false, canBeEnchanted:false, order:0,
-    legendaryWeapon:false, persistence: defaultPersistence
+    exaltedWeapon:false, persistence: defaultPersistence
   };
   if (instance) return {
     ...blank, persistence:'one-off', id:instance.id, name:instance.name, type:instance.type, rarity:instance.rarity,
     category:instance.category ?? '', notes:instance.itemDescription ?? '', material:instance.material ?? '',
     properties:instance.properties ?? [], quantityStep:instance.quantityStep ?? 1, stackable:instance.stackable,
     defaultModifiers:instance.modifiers, effects:instance.effects, abilities:instance.abilities,
-    legendaryWeapon:instance.legendaryWeapon ?? hasLegendaryWeaponEligibility(instance.type,instance.rarity),
+    exaltedWeapon:instance.exaltedWeapon ?? hasExaltedWeaponEligibility(instance.type,instance.rarity),
     visualIcon:instance.visualIcon, storageCapacity:instance.storageCapacity, isTwoHanded:instance.isTwoHanded,
     isAccessory:instance.isAccessory, bookData:instance.bookData,
     grantDefaults: instance.potionStrength && instance.potionProperty ? {
@@ -46,8 +47,8 @@ export function startItemDesign(mode: 'create' | 'edit' | 'duplicate', source?: 
   if (!source) return blank;
   return {
     ...blank, ...source, persistence:'permanent',
-    name:mode==='duplicate' ? `${source.name.slice(0,113)} (copy)` : source.name,
-    legendaryWeapon:source.legendaryWeapon ?? hasLegendaryWeaponEligibility(source.type,source.rarity)
+    name:mode==='duplicate' ? `${itemDisplayName(source).slice(0,113)} (copy)` : source.name,
+    exaltedWeapon:source.exaltedWeapon ?? hasExaltedWeaponEligibility(source.type,source.rarity)
   };
 }
 
@@ -61,7 +62,7 @@ export function itemDesignPayload(draft: ItemDesign) {
     defaultModifiers: {
       ...equipmentModifierDocument(defaultModifiers,draft.effects),
       abilities:(draft.abilities ?? []).map(ability => ({ ...ability, name:ability.name.trim(), description:ability.description.trim() })),
-      legendaryWeapon:Boolean(draft.legendaryWeapon),
+      legendaryWeapon:Boolean(draft.exaltedWeapon),
       ...(grantDefaults && Object.values(grantDefaults).some(value => value != null) ? {grantDefaults} : {})
     }
   };
@@ -99,7 +100,7 @@ export function incompatibleDesignFields(draft: ItemDesign, type: ItemType, rari
     !enhancementType(type) && (draft.canBeEnhanced || draft.grantDefaults?.enhancements?.length) ? 'enhancement settings' : '',
     !enchantmentType(type) && (draft.canBeEnchanted || draft.grantDefaults?.spellId) ? 'enchantment settings' : '',
     type !== 'potion' && draft.grantDefaults?.potionProperty ? 'potion effect' : '',
-    !hasLegendaryWeaponEligibility(type,rarity) && draft.legendaryWeapon ? 'Legendary Weapon controls' : '',
+    !hasExaltedWeaponEligibility(type,rarity) && draft.exaltedWeapon ? 'Exalted Weapon controls' : '',
     type !== 'book' && draft.bookData ? 'book pages' : ''
   ].filter(Boolean);
 }
@@ -115,7 +116,7 @@ export function changeDesignType(draft: ItemDesign, type: ItemType, rarity = dra
     quantityStep:halfUnitsAllowed(type) ? draft.quantityStep : 1,
     canBeEnhanced:enhancementType(type) && draft.canBeEnhanced,
     canBeEnchanted:enchantmentType(type) && draft.canBeEnchanted,
-    legendaryWeapon:hasLegendaryWeaponEligibility(type,rarity) && draft.legendaryWeapon,
+    exaltedWeapon:hasExaltedWeaponEligibility(type,rarity) && draft.exaltedWeapon,
     bookData:type==='book' ? draft.bookData : undefined,
     grantDefaults:current && {
       spellId:enchantmentType(type) ? current.spellId : undefined,

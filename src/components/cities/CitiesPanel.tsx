@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, Handshake, Hammer, Lock, PackageCheck, PawPrint, Pencil, Plus, RefreshCw, Search, Settings, ShoppingBag, Sparkles, Star, Store, Trash2, Unlock, Users, WandSparkles, X } from 'lucide-react';
 import { TradingPostPanel } from '@/components/cities/TradingPostPanel';
@@ -2494,7 +2495,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
       )}
 
       {selectedProduct && (
-        <Modal size={selectedProduct.kind === 'document' ? 'wide' : 'default'} title={selectedProduct.displayName || selectedProduct.name} onClose={() => { setSelectedProduct(null); setBookPage(0); }}>
+        <Modal size={selectedProduct.kind === 'document' ? 'wide' : 'default'} title={itemDisplayName(selectedProduct)} onClose={() => { setSelectedProduct(null); setBookPage(0); }}>
           <div className="space-y-4">
             <div className={`rounded-2xl border p-4 ${productCardClass(selectedProduct)}`}>
               <div className="flex items-center gap-3">
@@ -2660,7 +2661,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                         <span className="flex min-w-0 items-start gap-3">
                           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.type} size={21} /></span>
                           <span className="min-w-0">
-                            <span className="block break-words font-black leading-5">{item.displayName || item.name}</span>
+                            <span className="block break-words font-black leading-5">{itemDisplayName(item)}</span>
                             <span className="mt-1 block text-xs font-black uppercase tracking-wide text-[var(--muted)]">{item.rarity} {item.type} - Qty {formatQuantity(item.quantity)}</span>
                           </span>
                         </span>
@@ -3049,7 +3050,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                       >
                         <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border bg-black/25 ${rarityClass(item.rarity)}`}><ItemIcon type={item.type} size={21} /></span>
                         <span className="min-w-0">
-                          <span className="block break-words font-black">{item.name}</span>
+                          <span className="block break-words font-black">{itemDisplayName(item)}</span>
                           <span className="mt-1 block text-xs font-bold text-[var(--muted)]">{item.rarity} · {item.type}{item.category ? ` · ${item.category}` : ''}</span>
                         </span>
                       </button>
@@ -3077,7 +3078,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                     <button type="button" className="flex w-full items-center gap-3 text-left" onClick={() => setContributionSelections((current) => ({ ...current, [key]: current[key] ? 0 : Math.min(entry.item.quantity, 1) }))}>
                       <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-[var(--brass)]/45 bg-black/20 text-[var(--brass)]"><ItemIcon type={entry.item.type} size={21} /></span>
                       <span className="min-w-0">
-                        <span className="block break-words font-black">{entry.item.displayName || entry.item.name}</span>
+                        <span className="block break-words font-black">{itemDisplayName(entry.item)}</span>
                         <span className="block text-xs font-bold text-[var(--muted)]">{entry.sourceLabel} · {formatQuantity(entry.item.quantity)} available</span>
                       </span>
                     </button>
@@ -3302,7 +3303,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                         >
                           <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border bg-black/25 ${rarityClass(item.rarity)}`}><ItemIcon type={item.type} size={21} /></span>
                           <span className="min-w-0 flex-1">
-                            <span className="block break-words font-black">{item.name}</span>
+                            <span className="block break-words font-black">{itemDisplayName(item)}</span>
                             <span className="mt-1 block text-xs font-bold text-[var(--muted)]">{item.rarity} - {item.type}{item.category ? ` - ${item.category}` : ''}</span>
                           </span>
                           {selected && <CheckCircle2 size={17} className="shrink-0 text-[var(--brass)]" />}
@@ -3746,7 +3747,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
                     >
                       <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border bg-black/25 ${rarityClass(item.rarity)}`}><ItemIcon type={item.type} size={21} /></span>
                       <span className="min-w-0">
-                        <span className="block break-words font-black">{item.name}</span>
+                        <span className="block break-words font-black">{itemDisplayName(item)}</span>
                         <span className="mt-1 block text-xs font-bold text-[var(--muted)]">{item.rarity} - {item.type}{item.category ? ` - ${item.category}` : ''}</span>
                       </span>
                     </button>
@@ -3936,7 +3937,7 @@ function ConstructionRequirementRow({ requirement, city }: { requirement: CityCo
       <div className="flex min-w-0 items-center gap-3">
         <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border bg-black/20 ${rarityClass(requirement.item.rarity)}`}><ItemIcon type={requirement.item.type} size={20} /></span>
         <div className="min-w-0">
-          <p className="break-words font-black">{requirement.item.name}</p>
+          <p className="break-words font-black">{itemDisplayName(requirement.item)}</p>
           <p className="text-xs font-bold text-[var(--muted)]">{requirement.item.type}</p>
         </div>
       </div>
@@ -4808,7 +4809,7 @@ function ProductGrid({ products, canManage, canPatchProduct = canManage, canDele
         const canOpen = canManage || isDisplayBook(product) || (!disabled && canShop) || canInspectUnavailable;
         const manaBadge = spellManaBadgeText(product);
         const bookProduct = isBookProduct(product);
-        const productTitle = product.displayName || product.name;
+        const productTitle = itemDisplayName(product);
         const dmControls = canManage ? (
           <span className={`absolute right-2 top-2 gap-1 ${bookProduct ? 'grid' : 'flex'}`}>
             {canPatchProduct && <span role="button" tabIndex={0} aria-disabled={saving} onClick={(event) => { event.stopPropagation(); if (!saving) onPatchProduct(product, { available: !product.available }); }} className={`rounded-lg border border-[var(--line)] bg-black/40 text-[var(--muted)] backdrop-blur ${bookProduct ? 'p-1.5' : 'p-2'} ${saving ? 'pointer-events-none opacity-50' : ''}`}>
@@ -4926,7 +4927,7 @@ function CraftPreviewItem({ item, featured = false }: {
       <div className="relative z-10 flex items-start gap-3">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.type} size={22} /></span>
         <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm font-black leading-5">{item.name}</span>
+          <span className="block break-words text-sm font-black leading-5">{itemDisplayName(item)}</span>
           <span className="mt-1 block text-xs font-black uppercase tracking-wider text-[var(--muted)]">{item.rarity} {item.type} - x{item.quantity}</span>
           {item.note && <span className="mt-2 block text-xs leading-5 text-[var(--paper)]">{item.note}</span>}
         </span>
@@ -4963,7 +4964,7 @@ function DragonScaleInputPicker({ items, selections, onChange, total }: {
                 <div className="flex min-w-0 items-start gap-3">
                   <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={entry.item.type} size={20} /></span>
                   <div className="min-w-0">
-                    <p className="break-words font-black leading-5">{entry.item.displayName || entry.item.name}</p>
+                    <p className="break-words font-black leading-5">{itemDisplayName(entry.item)}</p>
                     <p className="mt-1 text-xs font-bold text-[var(--muted)]">{entry.source === 'house' ? 'House storage' : 'Inventory'} - available {formatQuantity(entry.item.quantity)}</p>
                   </div>
                 </div>
@@ -5066,7 +5067,7 @@ function ForgeSelectableItemCard({ item, selected = false, sourceLabel, quantity
       <span className="flex min-w-0 items-start gap-3">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.type} size={21} /></span>
         <span className="min-w-0">
-          <span className="block break-words font-black leading-5">{item.displayName || item.name}</span>
+          <span className="block break-words font-black leading-5">{itemDisplayName(item)}</span>
           <span className="mt-1 block text-xs font-black uppercase tracking-wide text-[var(--muted)]">
             {sourceLabel ? `${sourceLabel} - ` : ''}{item.rarity} {item.type}{typeof quantity === 'number' ? ` - Qty ${formatQuantity(quantity)}` : ''}
           </span>

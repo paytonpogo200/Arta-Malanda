@@ -4050,7 +4050,7 @@ begin
   if p_document ? 'legendaryWeapon' and (
     jsonb_typeof(p_document->'legendaryWeapon') <> 'boolean'
     or ((p_document->>'legendaryWeapon')::boolean and (p_type <> 'weapon' or p_rarity not in ('Legendary','Ascendant')))
-  ) then raise exception 'Legendary Weapon controls require a Legendary or Ascendant weapon.'; end if;
+  ) then raise exception 'Exalted Weapon controls require a Legendary or Ascendant weapon.'; end if;
   if p_document ? 'abilities' then
     if jsonb_typeof(p_document->'abilities') <> 'array' then raise exception 'Abilities must be a list.'; end if;
     if jsonb_array_length(p_document->'abilities') > 32 then raise exception 'Use up to 32 abilities per item.'; end if;

@@ -7,7 +7,7 @@ import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
 import { enhancementType, enchantmentType, type ItemDesign } from '@/features/catalog/itemDesign';
 import { supportsEquipmentEffects } from '@/features/inventory/equipmentEffects';
 import { EDITABLE_MODIFIER_FIELDS } from '@/features/inventory/itemDetails';
-import { hasLegendaryWeaponEligibility } from '@/lib/utils/rarity';
+import { hasExaltedWeaponEligibility } from '@/lib/utils/rarity';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type AttributeKey, type ClassTemplate, type InventoryItem, type ItemAbility, type Spell } from '@/lib/types';
 
 export function ItemDesignEffects({ draft, onChange, classes, spells, instance }: {
@@ -21,17 +21,17 @@ export function ItemDesignEffects({ draft, onChange, classes, spells, instance }
   const mythril = draft.material.trim().toLowerCase()==='mythril';
   const mayEnhance = enhancementType(draft.type) && (permanent ? draft.canBeEnhanced : mythril);
   const mayEnchant = enchantmentType(draft.type) && (permanent ? draft.canBeEnchanted : mythril);
-  const eligibleLegendary = hasLegendaryWeaponEligibility(draft.type,draft.rarity);
+  const eligibleExalted = hasExaltedWeaponEligibility(draft.type,draft.rarity);
   function updateAbility(index: number, patch: Partial<ItemAbility>) {
     onChange({ abilities:abilities.map((ability,at) => at===index ? { ...ability,...patch } : ability) });
   }
   return <div className="grid gap-4">
     {(supportsEquipmentEffects(draft.type,draft.isAccessory) || Boolean(draft.effects?.length)) && <EquipmentEffectsEditor expanded effects={draft.effects ?? []} classes={classes} onChange={effects => onChange({effects})} />}
-    {eligibleLegendary && <label className="flex items-center gap-2 rounded-lg border border-[var(--line)] p-3">
-      <input type="checkbox" checked={Boolean(draft.legendaryWeapon)} onChange={event => onChange({legendaryWeapon:event.target.checked})} />
-      Legendary Weapon controls
+    {eligibleExalted && <label className="flex items-center gap-2 rounded-lg border border-[var(--line)] p-3">
+      <input type="checkbox" checked={Boolean(draft.exaltedWeapon)} onChange={event => onChange({exaltedWeapon:event.target.checked})} />
+      Exalted Weapon controls
     </label>}
-    {((eligibleLegendary && draft.legendaryWeapon) || Object.keys(draft.defaultModifiers).length>0) && <details className="border-t border-[var(--line)] pt-3">
+    {((eligibleExalted && draft.exaltedWeapon) || Object.keys(draft.defaultModifiers).length>0) && <details className="border-t border-[var(--line)] pt-3">
       <summary className="cursor-pointer font-bold">Flat stat bonuses</summary>
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
         {EDITABLE_MODIFIER_FIELDS.map(field => <label className="min-w-0 text-sm" key={field.key}>{field.label}

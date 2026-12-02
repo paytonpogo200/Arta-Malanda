@@ -1,3 +1,4 @@
+import { readExaltedWeapon } from '@/features/catalog/exaltedWeapon';
 import { normalizeBestiaryEntity } from '@/features/bestiary/data';
 import { normalizeEquipmentEffects, normalizeFlatModifiers } from '@/features/inventory/equipmentEffects';
 import { normalizeAbilities, normalizeGrantDefaults } from '@/features/catalog/itemMetadata';
@@ -50,7 +51,7 @@ export function normalizeItemCatalogEntry(value: unknown): ItemCatalogEntry {
     defaultModifiers: normalizeFlatModifiers(source.defaultModifiers),
     effects: normalizeEquipmentEffects(source.effects ?? (source.defaultModifiers as Record<string, unknown> | undefined)?.effects),
     abilities: normalizeAbilities(source.abilities ?? metadata?.abilities),
-    legendaryWeapon: typeof (source.legendaryWeapon ?? metadata?.legendaryWeapon) === 'boolean' ? Boolean(source.legendaryWeapon ?? metadata?.legendaryWeapon) : undefined,
+    exaltedWeapon: readExaltedWeapon(source, metadata),
     grantDefaults: normalizeGrantDefaults(source.grantDefaults ?? metadata?.grantDefaults),
     material: String(source.material ?? ''),
     isTwoHanded: Boolean(source.isTwoHanded),

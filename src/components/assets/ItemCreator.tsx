@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Save, Sparkles } from 'lucide-react';
@@ -191,7 +192,7 @@ export function ItemCreator({
               <Button type="button" variant="danger" onClick={() => {setDraft(value => changeDesignType(value,pending.type,pending.rarity));setPending(null);}}>Change and remove</Button></div>
           </div>}
           {step==='basic' && <>
-            <label>Name<TextField aria-label="Name" maxLength={120} value={draft.name} onChange={event => update({name:event.target.value})} /></label>
+            <label>Name<TextField aria-label="Name" maxLength={120} value={itemDisplayName(draft)} onChange={event => update({name:event.target.value})} /></label>
             <div className="grid grid-cols-2 gap-2">
               <label>Type<SelectField aria-label="Type" value={draft.type} onChange={event => changeType(event.target.value as ItemType)}>
                 {ITEM_TYPES.filter(type => (type!=='currency' || source?.type==='currency')

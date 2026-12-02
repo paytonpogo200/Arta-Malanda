@@ -18,9 +18,9 @@ A permanent definition can be saved without a grant. Direct assignment grants a 
 
 - Numerical effects use the Phase 3 array of signed stat adjustments and canonical class keys. Persistent flat modifiers, structured effects, and per-instance enhancement deltas are combined by the existing equipment engine. Inactive class effects remain listed.
 - Descriptive abilities store a name, description, and optional use details in the existing definition or instance modifier document. They persist through transfers but never execute combat mechanics automatically.
-- Legendary Weapon controls are optional for eligible Legendary and Ascendant weapons and off for new designs. Legacy eligible designs retain their prior treatment. Flat Legendary bonuses use the same engine; Ascendant retains its deep-crimson rarity.
+- Exalted Weapon controls are optional for eligible Legendary and Ascendant weapons and off for new designs. Legacy eligible designs retain their prior treatment. Flat Exalted Weapon bonuses use the same engine; Ascendant retains its deep-crimson rarity.
 - Catalog forge defaults give a newly granted or newly bought catalog copy its starting enchantment or up to three enhancements. Actual enhancement counts, bonuses, and spell names are stored on the copy. Editing the definition does not erase previous forge work. Shop items resold from an existing inventory keep their individual metadata.
-- The existing catalog, inventory, characters, spell catalog, and book tables remain the only stores. Existing JSON fields carry abilities, Legendary opt-in, grant defaults, and independent display properties. No new item, inventory, or ability table is introduced. The standard two SQL runners supply the functions.
+- The existing catalog, inventory, characters, spell catalog, and book tables remain the only stores. Existing JSON fields carry abilities, Exalted Weapon opt-in, grant defaults, and independent display properties. The stored `legendaryWeapon` key and original workbook item names are preserved for compatibility. No data migration is required for the rename.
 
 ## Read-Only Character Testing
 

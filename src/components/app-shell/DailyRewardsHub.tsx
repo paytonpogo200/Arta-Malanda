@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, CheckCircle2, Coins, Loader2, PackageCheck, Save, Search, Settings, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
@@ -49,7 +50,7 @@ function rewardDraftFromEntry(entry: DailyRewardEntry): RewardDraft {
 }
 
 function rewardLabel(entry: Pick<DailyRewardEntry, 'rewardKind' | 'item' | 'currency' | 'quantity'>) {
-  if (entry.rewardKind === 'item' && entry.item) return `${entry.item.name}${entry.quantity > 1 ? ` x${entry.quantity}` : ''}`;
+  if (entry.rewardKind === 'item' && entry.item) return `${itemDisplayName(entry.item)}${entry.quantity > 1 ? ` x${entry.quantity}` : ''}`;
   if (entry.rewardKind === 'currency' && entry.currency) {
     const amount = Math.max(0, Math.floor(entry.quantity));
     return `${amount} ${amount === 1 ? entry.currency.name : `${entry.currency.name}s`}`;
@@ -91,7 +92,7 @@ function RewardVisual({ entry, compact = false }: { entry: Pick<DailyRewardEntry
         <div className="flex items-start gap-3">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/15 bg-black/25"><ItemIcon type={entry.item.type} size={20} /></span>
           <span className="min-w-0">
-            <span className="block break-words text-sm font-black">{entry.item.name}</span>
+            <span className="block break-words text-sm font-black">{itemDisplayName(entry.item)}</span>
             <span className="mt-1 block text-[10px] font-black uppercase tracking-wider text-[var(--muted)]">{entry.item.rarity} - {entry.item.type}</span>
             {entry.quantity > 1 && <span className="mt-2 inline-block rounded-full border border-white/15 bg-black/25 px-2 py-1 text-xs font-black">x{entry.quantity}</span>}
           </span>
@@ -337,7 +338,7 @@ export function DailyRewardsHub({ profile, available, onRefresh }: DailyRewardsH
                                     }}
                                     className="rounded-xl border border-[var(--line)] bg-black/20 px-3 py-2 text-left font-black transition hover:border-[var(--brass)]/60"
                                   >
-                                    {preview.item ? preview.item.name : 'Choose item'}
+                                    {preview.item ? itemDisplayName(preview.item) : 'Choose item'}
                                   </button>
                                 ) : draft.rewardKind === 'currency' ? (
                                   <SelectField value={draft.currencyUnitId} onChange={(event) => updateDraft(entry.date, { currencyUnitId: event.target.value })}>
@@ -412,7 +413,7 @@ export function DailyRewardsHub({ profile, available, onRefresh }: DailyRewardsH
                     >
                       <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl border bg-black/25 ${rarityClass(item.rarity)}`}><ItemIcon type={item.type} size={21} /></span>
                       <span className="min-w-0 flex-1">
-                        <span className="block break-words font-black">{item.name}</span>
+                        <span className="block break-words font-black">{itemDisplayName(item)}</span>
                         <span className="mt-1 block text-xs font-bold text-[var(--muted)]">{item.rarity} - {item.type}</span>
                       </span>
                       <CheckCircle2 size={17} className="shrink-0 text-[var(--brass)]" />

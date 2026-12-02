@@ -127,8 +127,16 @@ try {
   await nextStep();
   await dialog.getByLabel('Description', { exact: true }).fill('The early watch carried this blade.');
   await nextStep();
-  assert.equal(await dialog.getByLabel(/Legendary Weapon/).isChecked(), false);
-  await dialog.getByLabel(/Legendary Weapon/).check();
+  assert.equal(await dialog.getByLabel(/Exalted Weapon/).isChecked(), false);
+  assert.equal(await dialog.getByLabel(/Legendary Weapon/).count(), 0);
+  await step(/Basic/);
+  await dialog.getByLabel('Rarity', { exact: true }).selectOption('Legendary');
+  await step(/Effects/);
+  await dialog.getByLabel(/Exalted Weapon/).waitFor();
+  await step(/Basic/);
+  await dialog.getByLabel('Rarity', { exact: true }).selectOption('Ascendant');
+  await step(/Effects/);
+  await dialog.getByLabel(/Exalted Weapon/).check();
   await dialog.getByRole('button', { name: 'Add modifier' }).click();
   const mage = dialog.locator('fieldset').nth(0);
   await mage.getByLabel('Statistic').selectOption('intelligence');

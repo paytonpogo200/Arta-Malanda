@@ -1,5 +1,6 @@
 'use client';
 
+import { exaltedWeaponText, itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useState } from 'react';
 import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -18,7 +19,7 @@ export function ItemAbilityList({ abilities = [] }: { abilities?: ItemAbility[] 
         <strong className="break-words text-sm">{ability.name}</strong>
         <span className="text-xs font-bold text-[var(--brass)]">{ability.kind==='active' ? 'Active ability' : 'Passive ability'}</span>
       </div>
-      <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-5">{ability.description}</p>
+      <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-5">{exaltedWeaponText(ability.description)}</p>
       {(ability.cost || ability.charges || ability.cooldown || ability.conditions) && <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
         {ability.cost && <div><dt className="inline font-bold">Cost: </dt><dd className="inline">{ability.cost}</dd></div>}
         {ability.charges && <div><dt className="inline font-bold">Charges: </dt><dd className="inline">{ability.charges}</dd></div>}
@@ -41,7 +42,7 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
     <div className="relative z-10 flex items-start gap-3">
       <span className="ascendant-accent grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={22} /></span>
       <div className="min-w-0 flex-1">
-         <p className="item-rarity-name text-lg font-black leading-5">{item.displayName || item.name}</p>
+         <p className="item-rarity-name text-lg font-black leading-5">{itemDisplayName(item)}</p>
          <p className="item-rarity-label mt-1 text-xs font-black uppercase tracking-wider text-[var(--muted)]">{item.type} · {item.rarity} · Quantity {item.quantity}</p>
         {isPeacefulRestorationBook(item) && (
           <div className="mt-3 grid gap-3">
@@ -61,7 +62,7 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
         {item.type === 'book' && (
           <div className="mt-3">
             <BookReader
-              title={item.displayName || item.name}
+              title={itemDisplayName(item)}
               pages={pagesFromBookContent(item.itemDescription ?? '')}
               bookData={item.bookData}
               author={item.bookData?.author}
@@ -71,8 +72,8 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
             />
           </div>
         )}
-        {item.itemDescription && item.type !== 'book' && !isPeacefulRestorationBook(item) && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-[var(--paper)]">{item.itemDescription}</p>}
-        {!!item.properties?.length && <ul className="mt-2 list-disc break-words pl-5 text-sm">{item.properties.map((property,index) => <li key={index}>{property}</li>)}</ul>}
+        {item.itemDescription && item.type !== 'book' && !isPeacefulRestorationBook(item) && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-[var(--paper)]">{exaltedWeaponText(item.itemDescription)}</p>}
+        {!!item.properties?.length && <ul className="mt-2 list-disc break-words pl-5 text-sm">{item.properties.map((property,index) => <li key={index}>{exaltedWeaponText(property)}</li>)}</ul>}
         {potionEffect && (
           <div className="mt-3 rounded-xl border border-[#56e2c2]/30 bg-[#56e2c2]/10 p-3 text-sm leading-6 text-[var(--paper)]">
             <p className="text-xs font-black uppercase tracking-wider text-[#56e2c2]">Potion effect</p>

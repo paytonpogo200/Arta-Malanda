@@ -10,7 +10,7 @@ Phase 2 uses the existing `item_catalog` and inventory tables. It has not been d
 - **Shared fields:** Linked item reads resolve the current catalog name, rarity, default icon, description and supported properties. Existing instance-specific descriptions and names take precedence where present. Existing flat modifiers are the shared baseline plus the instance delta; this does not implement the Phase 3 modifier engine.
 - **Instance fields:** Ownership, slots, quantities, enhancement counts, enchantments, potion data and book contents remain on the item. A definition which already has copies cannot be edited into an incompatible type or change quantity increment, stacking, two-handed status, material or storage capacity. Duplicate it for those changes.
 - **Archive:** Hides a definition from new catalog selection, not from its existing owners. Inspect and restore it through the Archived filter. Previously scheduled daily rewards remain claimable. There is no hard-delete action.
-- **Ascendant:** A distinct stored rarity between Legendary and Mythical, with a static ruby gradient and crimson accents. Ascendant weapons can use the existing Legendary flat-bonus editing rules, but do not receive an automatic ability. The icon control reuses existing item artwork; there is no new image-upload or ability editor.
+- **Ascendant:** A distinct stored rarity between Legendary and Mythical. Ascendant weapons can use the Exalted Weapon flat-bonus editing rules, but do not receive an automatic ability. The icon control reuses existing item artwork.
 
 Historically generated loot and default shop products keep their previous acquisition behavior. The inventory catalog picker explicitly grants linked copies. Shop stock created from an owned copy retains its link or one-off status through a purchase or animal checkout. No existing inventory row has been guessed into a catalog link.
 
@@ -21,7 +21,7 @@ Historically generated loot and default shop products keep their previous acquis
 | `src/components/assets/UpdateAssetsPanel.tsx`, `ItemCatalogPanel.tsx` | Catalog navigation, filtering and revision-aware CRUD. |
 | `src/app/api/assets/items/route.ts`, `[id]/route.ts`, `src/lib/catalog/database.ts` | Campaign-session API for the single catalog writer. |
 | `src/components/inventory/InventoryPanel.tsx`, inventory API and `src/features/inventory/data.ts` | UUID grants, independent items, effective item normalization and stack identity. |
-| `src/lib/utils/rarity.ts`, `src/app/globals.css`, inventory and loadout cards | Shared rarity order, Legendary eligibility and Ascendant appearance. |
+| `src/lib/utils/rarity.ts`, `src/app/globals.css`, inventory and loadout cards | Shared rarity order, Exalted Weapon eligibility and Ascendant appearance. |
 | `supabase/RUN_THIS_IN_SUPABASE_PART_1.sql` | Rarity enum, nullable catalog foreign keys, inventory rules, one-time baseline data, shop acquisition. |
 | `supabase/RUN_THIS_IN_SUPABASE_PART_2.sql` | DM writer, final serialization, transfers and stock, loot boundary, one-time seed and Bow repair. |
 | `scripts/test-catalog.mjs`, `test-catalog-browser.mjs`, `check-loot-workbook.mjs` | Database integration, desktop/mobile workflow and workbook comparison. |

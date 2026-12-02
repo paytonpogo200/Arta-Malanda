@@ -4,7 +4,7 @@
 
 Open **Update Assets > Item Catalog** and edit a definition, or inspect and edit a custom inventory item. **Effects & Modifiers** can add, change or remove rows for weapons, armor, shields and accessories of any rarity. A row contains a statistic, Flat or Percent, a signed value, and a campaign class or Any class. For example, enter `10` for +10%, not `0.10`. Class conditions do not restrict who may equip the item.
 
-Item inspection shows universal effects and all class groups. Matching conditions are marked Active when equipped; a different class is marked inactive. A catalog inspection without a character shows conditions without declaring them active. Existing Legendary and Ascendant weapon flat controls remain available, and their saved flat numbers are not duplicated in the new editor.
+Item inspection shows universal effects and all class groups. Matching conditions are marked Active when equipped; a different class is marked inactive. A catalog inspection without a character shows conditions without declaring them active. Exalted Weapon flat controls remain available for Legendary and Ascendant weapons, and their saved flat numbers are not duplicated in the new editor.
 
 ## Single calculation
 

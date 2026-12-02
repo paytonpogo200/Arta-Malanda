@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, Clock3, Coins, Handshake, History, Inbox, Loader2, PackagePlus, Search, Send, ShieldCheck, Store, X } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -60,7 +61,7 @@ function statusClass(status: string) {
 }
 
 function itemTitle(item: Pick<TradingPostItemSnapshot, 'name' | 'displayName'> | Pick<InventoryItem, 'name' | 'displayName'>) {
-  return item.displayName || item.name;
+  return itemDisplayName(item);
 }
 
 function ItemTile({ item, quantity, selected = false, onClick, footer }: {
@@ -214,7 +215,7 @@ export function TradingPostPanel({ vendor, city, selectedCharacterId, canUseServ
   const filteredInventory = useMemo(() => {
     const terms = inventorySearch.toLowerCase().trim().split(/\s+/).filter(Boolean);
     return post.inventory.filter((item) => {
-      const label = `${item.displayName ?? ''} ${item.name}`.toLowerCase();
+      const label = `${itemDisplayName(item)} ${item.name}`.toLowerCase();
       return terms.every((term) => label.includes(term));
     });
   }, [inventorySearch, post.inventory]);

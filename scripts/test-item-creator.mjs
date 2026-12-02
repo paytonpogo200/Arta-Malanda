@@ -109,7 +109,7 @@ test('Creator and read-only preview share the real catalog, grants and equipment
     }
   });
   await assert.rejects(save({...blueprint,defaultModifiers:{...blueprint.defaultModifiers,abilities:[{kind:'active',name:'',description:''}]}}),/ability/i);
-  await assert.rejects(save({...blueprint,rarity:'Common'}),/Legendary Weapon/i);
+  await assert.rejects(save({...blueprint,rarity:'Common'}),/Exalted Weapon/i);
   const beforePreview = await Promise.all([snapshot('characters'),snapshot('inventory_items'),snapshot('item_catalog'),snapshot('market_products'),snapshot('character_wallet_balances')]);
   const mageResult=await preview(blueprint,mage.id);
   assert.equal(mageResult.replaced,'Original equipped weapon');

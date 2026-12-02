@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { exaltedWeaponText } from '@/features/catalog/exaltedWeapon';
 import { compareItemWorkbook, exportItemWorkbook, type WorkbookChange, type WorkbookState } from '@/features/exploration/itemWorkbook';
 import { MAX_UPLOAD } from '@/features/exploration/itemWorkbookPackage';
 import { createAuthDatabaseClient } from '@/lib/auth/database';
@@ -7,7 +8,7 @@ import { readSessionToken } from '@/lib/auth/session';
 export const runtime='nodejs';
 const downloadType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const headers={'Cache-Control':'private, no-store'};
-const bad=(error:string,status=400)=>NextResponse.json({error},{status,headers});
+const bad=(error:string,status=400)=>NextResponse.json({error:exaltedWeaponText(error)},{status,headers});
 
 async function connect() {
   const token=await readSessionToken();
@@ -100,7 +101,7 @@ export async function POST(request:NextRequest) {
         const validated=await db.rpc('apply_item_workbook',{...args,
           p_changes:review.changes.filter(change=>change.kind!=='missing'),p_kind:'import',p_original:null,p_filename:filename,p_validate:true});
         if (validated.error?.code==='40001') throw validated.error;
-        if (validated.error) review.errors.push(validated.error.message);
+        if (validated.error) review.errors.push(exaltedWeaponText(validated.error.message));
       }
       return NextResponse.json(review,{headers});
     }

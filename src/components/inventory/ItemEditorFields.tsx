@@ -15,7 +15,7 @@ import {
   cleanModifiers,
   modifierEntries
 } from '@/features/inventory/itemDetails';
-import { hasLegendaryWeaponEligibility, rarityOptions } from '@/lib/utils/rarity';
+import { hasExaltedWeaponEligibility, rarityOptions } from '@/lib/utils/rarity';
 import type { ClassTemplate, EquipmentEffect, InventoryItem, ItemRarity, ItemType, LoadoutModifierKey, LoadoutModifiers, Spell } from '@/lib/types';
 
 const BookEditor = dynamic(() => import('@/components/books/BookEditor').then((module) => module.BookEditor), { ssr: false });
@@ -185,7 +185,7 @@ export function ItemEditorFields({
   const enchantable = canManuallyEnchant(draft) || Boolean(draft.enchantment.trim());
   const enhanceable = canManuallyEnhance(draft);
   const accessoryModifiers = itemSupportsAccessoryModifiers(draft);
-  const legendaryWeapon = hasLegendaryWeaponEligibility(draft.type, draft.rarity);
+  const exaltedWeapon = hasExaltedWeaponEligibility(draft.type, draft.rarity);
   const hasCurrentCustomSpell = Boolean(draft.enchantment.trim()) && !sortedSpells.some((spell) => spell.name === draft.enchantment);
 
   function updateDraftModifier(key: LoadoutModifierKey, value: number) {
@@ -243,9 +243,9 @@ export function ItemEditorFields({
         Mark as accessory
       </label>
 
-      {legendaryWeapon && (
+      {exaltedWeapon && (
         <details className="rounded-2xl border border-[var(--brass)]/40 bg-[var(--brass)]/10">
-          <summary className="cursor-pointer list-none p-3 font-black text-[var(--brass)]">Legendary weapon details</summary>
+          <summary className="cursor-pointer list-none p-3 font-black text-[var(--brass)]">Exalted Weapon details</summary>
           <div className="grid gap-3 border-t border-[var(--line)] p-3">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {EDITABLE_MODIFIER_FIELDS.map((field) => (

@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Modal } from '@/components/ui/Modal';
 import { SelectField, TextField } from '@/components/ui/Field';
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
+import { matchesCatalogNameSearch } from '@/features/catalog/search';
 import type { DocumentRow, WorkbookChange, WorkbookReview, WorkbookState } from '@/features/exploration/itemWorkbook';
 
 const endpoint='/api/assets/workbook';
@@ -194,7 +196,8 @@ function LootConfiguration({state,error,close,save,busy}:{state:WorkbookState;er
   const [query,setQuery]=useState(''),[selected,setSelected]=useState(''),[draft,setDraft]=useState<DocumentRow>({});
   const entry=state.catalog.find(item=>item.id===selected);
   const configured=state.loot.find(item=>item.catalogId===selected || (!item.catalogId&&item.name===entry?.name));
-  const results=[...state.catalog].sort((a,b)=>String(a.name).localeCompare(String(b.name))).filter(item=>String(item.name).toLowerCase().includes(query.toLowerCase()));
+  const results=[...state.catalog].sort((a,b)=>String(a.name).localeCompare(String(b.name)))
+    .filter(item=>matchesCatalogNameSearch({name:String(item.name),key:String(item.key ?? '')},query));
   const update=(key:string,value:DocumentRow[string])=>setDraft(current=>({...current,[key]:value}));
   const number=(key:string,label:string,step='1')=><label className="min-w-0">{label}<TextField type="number" step={step} value={String(draft[key]??'')} onChange={event=>update(key,event.target.value===''?null:Number(event.target.value))}/></label>;
   return <Modal title="Loot Configuration" onClose={close} footer={<div className="flex justify-end gap-2">
@@ -210,7 +213,7 @@ function LootConfiguration({state,error,close,save,busy}:{state:WorkbookState;er
         const old=state.loot.find(item=>item.catalogId===id||(!item.catalogId&&item.name===picked?.name));
         setSelected(id);setDraft(old??{active:false,ascendantApproved:false,biomes:['Any'],minDifficulty:1,maxDifficulty:5,minQuantity:1,maxQuantity:1,weight:0,towerBaseOnly:false,notes:''});
       }}>
-        <option value="">Choose item</option>{results.map(item=><option key={String(item.id)} value={String(item.id)}>{String(item.name)} · {String(item.rarity)}</option>)}
+        <option value="">Choose item</option>{results.map(item=><option key={String(item.id)} value={String(item.id)}>{itemDisplayName({name:String(item.name)})} · {String(item.rarity)}</option>)}
       </SelectField></label>
       {entry && <>
         <label className="flex items-center gap-2 font-bold"><input type="checkbox" checked={Boolean(draft.active)} onChange={event=>update('active',event.target.checked)}/>Eligible for Random Loot</label>

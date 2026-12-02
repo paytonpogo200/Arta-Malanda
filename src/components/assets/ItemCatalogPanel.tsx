@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useMemo, useState } from 'react';
 import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Search } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -85,7 +86,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
     {results.length ? <div className="divide-y divide-[var(--line)] border-y border-[var(--line)]">{results.slice(currentPage*PAGE_SIZE,(currentPage+1)*PAGE_SIZE).map(item =>
       <button type="button" key={item.id} className="flex w-full min-w-0 items-center gap-3 px-2 py-2 text-left hover:bg-white/5" onClick={() => { setError(''); setArchiveConfirm(false); setSelectedId(item.id); }}>
         <span className={`${rarityClass(item.rarity)} grid h-9 w-9 shrink-0 place-items-center rounded-md border text-[var(--paper)]`}><ItemIcon type={item.visualIcon ?? item.type} size={18} /></span>
-        <span className="min-w-0 flex-1 break-words"><strong className="block">{item.name}</strong><span className="text-xs text-[var(--muted)]">{item.rarity} · {item.type}</span></span>
+        <span className="min-w-0 flex-1 break-words"><strong className="block">{itemDisplayName(item)}</strong><span className="text-xs text-[var(--muted)]">{item.rarity} · {item.type}</span></span>
         <span className="shrink-0 text-xs text-[var(--muted)]">{item.active?'Active':'Archived'}</span><ChevronRight className="shrink-0 text-[var(--brass)]" size={15}/>
       </button>
     )}</div> : <p className="py-5 text-sm text-[var(--muted)]">No items match these filters.</p>}
@@ -95,7 +96,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
       <Button type="button" aria-label="Next catalog page" disabled={currentPage===lastPage} onClick={()=>setPage(currentPage+1)}><ChevronRight size={17}/></Button>
     </nav>}
 
-    {selected && !editing && <Modal title={selected.name} onClose={() => { if (!saving) setSelectedId(''); }}>
+    {selected && !editing && <Modal title={itemDisplayName(selected)} onClose={() => { if (!saving) setSelectedId(''); }}>
       <div className="grid gap-4">
         <ItemInspection item={itemDesignView(startItemDesign('edit',selected),1,spells)} classes={classes} spells={spells} />
         {!selected.active && <p className="text-sm text-[var(--muted)]">Archived</p>}
@@ -121,7 +122,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
     {editing && <ItemCreator mode={editing.kind} source={editing.source} classes={classes} spells={spells}
       onClose={() => setEditing(null)} onSaved={({definition,item}) => {
         if (definition) { onSaved(definition);setSelectedId(definition.id); }
-        else if (item) { setSelectedId('');setNotice(`${item.name} added to inventory.`); }
+        else if (item) { setSelectedId('');setNotice(`${itemDisplayName(item)} added to inventory.`); }
         setEditing(null);
       }} />}
   </Card>;

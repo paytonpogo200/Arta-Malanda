@@ -116,7 +116,7 @@ export type ItemCatalogEntry = {
   defaultModifiers: LoadoutModifiers;
   effects?: EquipmentEffect[];
   abilities?: ItemAbility[];
-  legendaryWeapon?: boolean;
+  exaltedWeapon?: boolean;
   grantDefaults?: ItemGrantDefaults;
   material: string;
   isTwoHanded: boolean;
@@ -192,7 +192,7 @@ export type LoadoutSlot =
 export type InventoryItem = {
   effects?: EquipmentEffect[];
   abilities?: ItemAbility[];
-  legendaryWeapon?: boolean;
+  exaltedWeapon?: boolean;
   category?: string;
   catalogItemId?: string;
   independent?: boolean;

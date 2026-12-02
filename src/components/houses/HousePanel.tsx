@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronUp, Home, Loader2, Lock, PawPrint, RefreshCw, Settings, Trash2, Unlock } from 'lucide-react';
 import { EMPTY_ITEM_DRAFT, ItemEditorFields, draftFromInventoryItem, itemDraftPayload, type ItemDraft } from '@/components/inventory/ItemEditorFields';
@@ -866,12 +867,12 @@ export function HousePanel({ ownerUserId, caretakerCharacterId, viewerUserId, ch
       )}
 
       {itemModal && itemModal.item && !editingDesign && (
-        <Modal size={itemModal.item?.type==='book' ? 'wide' : 'default'} title={itemModal.item ? (itemModal.item.displayName || itemModal.item.name) : 'Add house item'} onClose={() => setItemModal(null)}>
+        <Modal size={itemModal.item?.type==='book' ? 'wide' : 'default'} title={itemModal.item ? itemDisplayName(itemModal.item) : 'Add house item'} onClose={() => setItemModal(null)}>
           {error && (itemModal.item?.type==='book' || itemDraft.type==='book') && <p role="alert" className="mb-3 text-sm text-[var(--red)]">{error}</p>}
           {itemModal.item?.type === 'pet' && (
             <div className="mb-3 space-y-3">
               <div className="rounded-xl border border-[var(--line)] bg-black/15 p-3 text-sm">
-                <p className="font-black text-[var(--paper)]">{itemModal.item.displayName || itemModal.item.name}</p>
+                <p className="font-black text-[var(--paper)]">{itemDisplayName(itemModal.item)}</p>
                 <p className="mt-1 font-black uppercase tracking-wide text-[var(--brass)]">Animal: {itemModal.item.name}</p>
               </div>
               {itemModalCanManage && (

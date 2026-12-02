@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { memo, type DragEvent } from 'react';
 import { PawPrint, Shield, Shirt, Sparkles, Sword } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
@@ -75,7 +76,7 @@ export const LoadoutPanel = memo(function LoadoutPanel({
                 >
                   <span className="ascendant-accent text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={17} /></span>
                   <span className="min-w-0 flex-1">
-                    <span className="item-rarity-name block text-sm font-black leading-4">{item.displayName || item.name}</span>
+                    <span className="item-rarity-name block text-sm font-black leading-4">{itemDisplayName(item)}</span>
                     {item.type === 'pet' && item.displayName && (
                       <span className="block truncate text-[10px] font-black uppercase text-[var(--muted)]">{item.name}</span>
                     )}

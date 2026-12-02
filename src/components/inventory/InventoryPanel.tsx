@@ -1,5 +1,6 @@
 'use client';
 
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ArrowRightLeft, Coins, Gift, Loader2, PackageOpen, PawPrint, Plus, RefreshCw, Scissors, Search, Trash2 } from 'lucide-react';
 import { ItemCreator } from '@/components/assets/ItemCreator';
@@ -905,7 +906,7 @@ export function InventoryPanel({
 
   function tradeLabel(parts: Array<{ item: InventoryItem; quantity: number }>, currency: { unitId: string; amount: number }[], balances: WalletBalance[]) {
     return [
-      ...parts.map((entry) => `${quantityText(entry.quantity)} ${entry.item.displayName || entry.item.name}`),
+      ...parts.map((entry) => `${quantityText(entry.quantity)} ${itemDisplayName(entry.item)}`),
       ...currency.map((entry) => {
         const unit = balances.find((balance) => balance.unit.id === entry.unitId)?.unit;
         return unit ? `${entry.amount} ${unit.name}` : '';
@@ -1258,7 +1259,7 @@ export function InventoryPanel({
         <span className="relative z-10 flex items-start gap-2">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.type} size={20} /></span>
           <span className="min-w-0">
-            <span className="block break-words text-sm font-black leading-5">{item.displayName || item.name}</span>
+            <span className="block break-words text-sm font-black leading-5">{itemDisplayName(item)}</span>
             <span className="mt-1 block text-[10px] font-black uppercase tracking-wider text-[var(--muted)]">{item.rarity} {item.type} - x{quantityText(item.quantity)}</span>
             {selectedQuantity && <span className="mt-2 inline-flex rounded-full border border-[var(--brass)]/45 bg-[var(--brass)]/15 px-2 py-1 text-[10px] font-black uppercase text-[var(--brass)]">Selected x{quantityText(selectedQuantity)}</span>}
             {item.loadoutSlot && <span className="mt-2 block text-[10px] font-black uppercase text-[var(--red)]">Equipped</span>}
@@ -1274,7 +1275,7 @@ export function InventoryPanel({
         <div className="relative z-10 flex items-start gap-2">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={entry.item.type} size={19} /></span>
           <span className="min-w-0">
-            <span className="block text-sm font-black leading-5">{entry.item.displayName || entry.item.name}</span>
+            <span className="block text-sm font-black leading-5">{itemDisplayName(entry.item)}</span>
             <span className="mt-1 block text-xs font-black uppercase tracking-wider text-[var(--muted)]">x{quantityText(entry.quantity)} - {entry.item.rarity}</span>
           </span>
         </div>
@@ -1508,7 +1509,7 @@ export function InventoryPanel({
       <Modal title="Drop item" onClose={() => setItemActionModal(null)}>
         <div className="grid gap-3">
           <div className="rounded-2xl border border-[var(--line)] bg-black/10 p-3">
-            <p className="font-black">{item.displayName || item.name}</p>
+            <p className="font-black">{itemDisplayName(item)}</p>
             <p className="text-xs text-[var(--muted)]">Available {quantityText(item.quantity)}</p>
           </div>
           {renderQuantityRange(dropQuantity, step, maxQuantity, step, setDropQuantity)}
@@ -1801,7 +1802,7 @@ export function InventoryPanel({
       )}
 
       {modal && !wizard && (
-        <Modal size={modal.item && isReadableBookItem(modal.item) ? 'wide' : 'default'} title={modal.item ? (modal.item.displayName || modal.item.name) : 'Add item'} onClose={() => {
+        <Modal size={modal.item && isReadableBookItem(modal.item) ? 'wide' : 'default'} title={modal.item ? itemDisplayName(modal.item) : 'Add item'} onClose={() => {
           setItemActionModal(null);
           setModal(null);
         }}>
@@ -2001,7 +2002,7 @@ export function InventoryPanel({
                         <span className="catalog-item-inner">
                           <span className="catalog-item-icon"><ItemIcon type={item.visualIcon ?? item.type} size={20} /></span>
                           <span className="catalog-item-copy">
-                            <span className="catalog-item-title">{item.name}</span>
+                            <span className="catalog-item-title">{itemDisplayName(item)}</span>
                             <span className="catalog-item-meta">{item.rarity} · {item.type}</span>
                           </span>
                         </span>

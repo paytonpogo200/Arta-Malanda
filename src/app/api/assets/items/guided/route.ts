@@ -1,3 +1,4 @@
+import { exaltedWeaponText } from '@/features/catalog/exaltedWeapon';
 import { NextResponse, type NextRequest } from 'next/server';
 import { normalizeItemCatalogEntry } from '@/features/assets/data';
 import { normalizeInventoryItem } from '@/features/inventory/data';
@@ -15,7 +16,7 @@ export async function POST(request: NextRequest) {
     p_session_token:token,p_draft:body.draft,p_destination:body.destination ?? null,
     p_catalog_id:body.catalogId ?? null,p_source_id:body.sourceId ?? null,p_instance_id:body.instanceId ?? null
   });
-  if (error) return NextResponse.json({ error:error.code==='PGRST202' ? 'Install the item creator database update first.' : error.message }, {
+  if (error) return NextResponse.json({ error:error.code==='PGRST202' ? 'Install the item creator database update first.' : exaltedWeaponText(error.message) }, {
     status:error.code==='42501' ? 403 : error.code==='28000' ? 401 : error.code==='40001' ? 409 : error.code==='PGRST202' ? 503 : 400
   });
   return NextResponse.json({

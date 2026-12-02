@@ -1,3 +1,4 @@
+import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import type { ItemCatalogEntry } from '@/lib/types';
 
 function normalizeSearchText(value: string) {
@@ -12,11 +13,12 @@ export function matchesCatalogNameSearch(item: Pick<ItemCatalogEntry, 'name' | '
   const needle = normalizeSearchText(query);
   if (!needle) return true;
 
-  const name = normalizeSearchText(item.name);
+  const displayName = itemDisplayName(item);
+  const name = normalizeSearchText(displayName);
   const key = normalizeSearchText(item.key);
   if (name.includes(needle) || key.includes(needle)) return true;
 
-  const nameWords = searchWords(item.name);
+  const nameWords = searchWords(displayName + ' ' + item.name);
   const keyWords = searchWords(item.key);
   return searchWords(query).every((part) => (
     nameWords.some((word) => word.startsWith(part))
