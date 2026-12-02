@@ -95,6 +95,7 @@ export async function booksDatabase() {
   await db.exec(sqlFunction(part2,'update_inventory_item_state'));
   await db.exec(sqlFunction(part2,'update_house_inventory_item_state'));
   await db.exec(sqlFunction(part2,'inventory_portable_property_root'));
+  await db.exec(sqlFunction(part2,'inventory_recovery_root'));
   await db.exec(sqlFunction(part2,'save_library_book'));
   await db.exec(sqlFunction(part2,'save_inventory_book'));
   await db.exec(sqlFunction(part2.slice(part2.lastIndexOf('create or replace function public.transfer_trade_inventory_item(')),'transfer_trade_inventory_item'));

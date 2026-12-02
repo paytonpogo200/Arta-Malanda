@@ -5990,6 +5990,9 @@ revoke all on public.storage_properties from anon, authenticated;
 
 drop trigger if exists normalize_additional_storage_inventory_item_trigger on public.inventory_items;
 drop trigger if exists validate_inventory_item_placement_trigger on public.inventory_items;
+drop trigger if exists protect_recovery_storage_trigger on public.inventory_items;
+drop trigger if exists reconcile_additional_storage_trigger on public.inventory_items;
+drop trigger if exists settle_recovery_after_capacity_change on public.characters;
 
 alter table public.inventory_items
   add column if not exists property_id uuid references public.storage_properties(id) on delete cascade,
@@ -6131,16 +6134,17 @@ begin
   end if;
 
   update public.inventory_items item
-  set storage_is_main = exists (
-        select 1 from public.player_main_homes main
-        where main.home_source = 'mobile' and main.home_id = item.id
-      ),
-      storage_display_order = coalesce((
-        select ordering.display_order from public.player_home_display_orders ordering
-        where ordering.home_source = 'mobile' and ordering.home_id = item.id
-      ), greatest(0, item.slot_index))
-  where item.is_storage
-    and (public.inventory_item_is_mobile_home_storage(item.item_name, item.item_type)
+  set storage_is_main = true
+  from public.player_main_homes main
+  where main.home_source = 'mobile' and main.home_id = item.id and not item.storage_is_main
+    and item.is_storage and public.inventory_item_is_mobile_home_storage(item.item_name, item.item_type);
+
+  update public.inventory_items item
+  set storage_display_order = ordering.display_order
+  from public.player_home_display_orders ordering
+  where ordering.home_source = 'mobile' and ordering.home_id = item.id
+    and item.storage_display_order is distinct from ordering.display_order
+    and item.is_storage and (public.inventory_item_is_mobile_home_storage(item.item_name, item.item_type)
       or public.inventory_item_is_caged_wagon_storage(item.item_name, item.item_type));
 
   insert into public.inventory_items (
@@ -6548,194 +6552,116 @@ begin
 end;
 $$;
 
--- Active additional storage is deployed beside the base inventory. It uses a
--- zero-based sentinel position and never occupies a visible base slot.
-update public.inventory_items
-set storage_active = false
-where storage_active
-  and (
-    character_id is null
-    or property_id is not null
-    or parent_item_id is not null
-    or loadout_slot is not null
-    or not is_storage
-    or public.additional_storage_kind(item_name, item_type) is null
-  );
-
-update public.inventory_items candidate
-set storage_active = true,
-    slot_index = 0
-where candidate.id in (
-  select distinct on (item.character_id, public.additional_storage_kind(item.item_name, item.item_type)) item.id
-  from public.inventory_items item
-  where item.character_id is not null
-    and item.parent_item_id is null
-    and item.loadout_slot is null
-    and item.is_storage
-    and public.additional_storage_kind(item.item_name, item.item_type) is not null
-    and not exists (
-      select 1
-      from public.inventory_items active
-      where active.character_id = item.character_id
-        and active.parent_item_id is null
-        and active.loadout_slot is null
-        and active.is_storage
-        and active.storage_active
-        and public.additional_storage_kind(active.item_name, active.item_type)
-          = public.additional_storage_kind(item.item_name, item.item_type)
-    )
-  order by item.character_id, public.additional_storage_kind(item.item_name, item.item_type), item.created_at, item.id
-);
-
-update public.inventory_items
-set slot_index = 0
-where character_id is not null
-  and parent_item_id is null
-  and loadout_slot is null
-  and is_storage
-  and storage_active and slot_index <> 0;
-
-do $$
+-- Preserve the existing container and its tree. Recovery changes only its
+-- assignment, never its name, capacity, owner, or contents.
+create or replace function public.ensure_character_additional_storage_activation(p_character_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
 declare
-  v_duplicate record;
-  v_child public.inventory_items%rowtype;
   v_slot integer;
+  v_item record;
   v_capacity integer;
+  v_activate boolean;
 begin
-  for v_duplicate in
-    with ranked as (
-      select item.id, item.character_id, item.slot_index,
-        first_value(item.id) over (
-          partition by item.character_id, public.additional_storage_kind(item.item_name, item.item_type)
-          order by item.storage_active desc, item.created_at, item.id
-        ) as primary_id,
-        row_number() over (
-          partition by item.character_id, public.additional_storage_kind(item.item_name, item.item_type)
-          order by item.storage_active desc, item.created_at, item.id
-        ) as storage_rank
-      from public.inventory_items item
-      where item.character_id is not null
-        and item.parent_item_id is null
-        and item.loadout_slot is null
-        and item.is_storage
-        and public.additional_storage_kind(item.item_name, item.item_type) is not null
-    )
-    select * from ranked where storage_rank > 1
-  loop
-    for v_child in
-      select * from public.inventory_items child
-      where child.parent_item_id = v_duplicate.id
-      order by child.slot_index, child.created_at, child.id
-    loop
-      select parent.storage_capacity into v_capacity
-      from public.inventory_items parent where parent.id = v_duplicate.primary_id;
-      select candidate.slot into v_slot
-      from generate_series(0, greatest(0, v_capacity - 1)) candidate(slot)
-      where not exists (
-        select 1 from public.inventory_items occupied
-        where occupied.parent_item_id = v_duplicate.primary_id
-          and occupied.loadout_slot is null
-          and occupied.slot_index = candidate.slot
-      )
-      order by candidate.slot limit 1;
-      if v_slot is null then
-        v_slot := v_capacity;
-        update public.inventory_items
-        set storage_capacity = storage_capacity + 1
-        where id = v_duplicate.primary_id;
-      end if;
-      update public.inventory_items
-      set parent_item_id = v_duplicate.primary_id,
-          slot_index = v_slot
-      where id = v_child.id;
-    end loop;
+  select inventory_slots into v_capacity from public.characters where id = p_character_id for update;
+  if not found then return; end if;
 
-    v_slot := null;
-    select v_duplicate.slot_index into v_slot
-    from public.characters character
-    where character.id = v_duplicate.character_id
-      and v_duplicate.slot_index between 0 and character.inventory_slots - 1
-      and not exists (
-        select 1 from public.inventory_items occupied
-        where occupied.character_id = character.id
-          and occupied.id <> v_duplicate.id
-          and occupied.parent_item_id is null
-          and occupied.loadout_slot is null
-          and occupied.slot_index = v_duplicate.slot_index
-          and not (occupied.is_storage and occupied.storage_active)
-      );
-    if v_slot is null then
-      select candidate.slot into v_slot
-      from public.characters character
-      cross join lateral generate_series(0, greatest(0, character.inventory_slots - 1)) candidate(slot)
-      where character.id = v_duplicate.character_id
-        and not exists (
-          select 1 from public.inventory_items occupied
-          where occupied.character_id = character.id
-            and occupied.id <> v_duplicate.id
-            and occupied.parent_item_id is null
-            and occupied.loadout_slot is null
-            and occupied.slot_index = candidate.slot
-            and not (occupied.is_storage and occupied.storage_active)
-        )
-      order by candidate.slot limit 1;
+  for v_item in
+    select distinct on (public.additional_storage_kind(item.item_name, item.item_type)) item.id, item.storage_active
+    from public.inventory_items item
+    where item.character_id = p_character_id and item.parent_item_id is null and item.loadout_slot is null
+      and item.is_storage and not item.storage_recovery
+      and public.additional_storage_kind(item.item_name, item.item_type) is not null
+    order by public.additional_storage_kind(item.item_name, item.item_type), item.storage_active desc,
+      exists (select 1 from public.inventory_items child where child.parent_item_id = item.id) desc,
+      item.created_at, item.id
+  loop
+    if not v_item.storage_active then
+      update public.inventory_items set storage_active = true, slot_index = 0 where id = v_item.id;
     end if;
-    if v_slot is null then
-      update public.characters
-      set inventory_slots = inventory_slots + 1
-      where id = v_duplicate.character_id
-      returning inventory_slots - 1 into v_slot;
-    end if;
+  end loop;
+
+  for v_item in
+    select item.id, public.additional_storage_kind(item.item_name, item.item_type) as kind
+    from public.inventory_items item
+    where item.character_id = p_character_id and item.storage_recovery
+      and not exists (select 1 from public.inventory_items child where child.parent_item_id = item.id)
+    order by item.created_at, item.id
+  loop
+    v_activate := not exists (
+      select 1 from public.inventory_items active
+      where active.character_id = p_character_id and active.parent_item_id is null
+        and active.loadout_slot is null and active.is_storage and active.storage_active and not active.storage_recovery
+        and public.additional_storage_kind(active.item_name, active.item_type) = v_item.kind
+    );
+    v_slot := case when v_activate then 0 else public.find_first_free_inventory_slot(p_character_id, null, v_capacity) end;
+    continue when v_slot is null;
     update public.inventory_items
-    set storage_active = false,
-        slot_index = v_slot
-    where id = v_duplicate.id;
+    set storage_recovery = false, storage_active = v_activate, slot_index = v_slot
+    where id = v_item.id;
   end loop;
 end;
 $$;
 
--- Wagon Homes and Caged Wagons are portable properties, not deployed bonus
--- inventory. Give each carried property a normal visible inventory slot.
 do $$
 declare
-  v_property_item public.inventory_items%rowtype;
-  v_slot integer;
+  v_character_id uuid;
 begin
-  for v_property_item in
-    select item.* from public.inventory_items item
-    where item.parent_item_id is null
-      and item.loadout_slot is null
-      and public.portable_property_kind(item.item_name, item.item_type) is not null
-    order by item.created_at, item.id
+  create temporary table storage_repair_before on commit drop as
+  select item.id, md5((
+    case when item.parent_item_id is null and item.loadout_slot is null
+        and item.character_id is not null and item.is_storage
+        and public.additional_storage_kind(item.item_name, item.item_type) is not null
+      then to_jsonb(item) - array['storage_active','storage_recovery','slot_index','updated_at']
+      else to_jsonb(item)
+    end
+  )::text) as fingerprint
+  from public.inventory_items item;
+
+  -- A single existing active assignment takes precedence. Otherwise keep
+  -- an occupied unit first, then prefer an old assignment and stable ID.
+  with candidates as (
+    select item.id, item.created_at, item.storage_active,
+      count(*) filter (where item.storage_active) over (partition by item.character_id, kind.value) as active_count,
+      exists (select 1 from public.inventory_items child where child.parent_item_id = item.id) as occupied,
+      item.character_id, kind.value as storage_kind
+    from public.inventory_items item
+    cross join lateral (select public.additional_storage_kind(item.item_name, item.item_type) as value) kind
+    where item.character_id is not null and item.parent_item_id is null and item.loadout_slot is null
+      and item.is_storage and not item.storage_recovery and kind.value is not null
+  ), ranked as (
+    select *, row_number() over (partition by character_id, storage_kind
+      order by (active_count = 1 and storage_active) desc, occupied desc, storage_active desc, created_at, id) as rank
+    from candidates
+  )
+  update public.inventory_items item
+  set storage_active = true, storage_recovery = ranked.rank > 1, slot_index = 0
+  from ranked
+  where item.id = ranked.id
+    and (ranked.rank = 1 or ranked.occupied or ranked.storage_active)
+    and (item.storage_active, item.storage_recovery, item.slot_index) is distinct from (true, ranked.rank > 1, 0);
+
+  for v_character_id in
+    select distinct character_id from public.inventory_items where storage_recovery
   loop
-    if v_property_item.character_id is not null then
-      select candidate.slot into v_slot
-      from public.characters character
-      cross join lateral generate_series(0, greatest(0, character.inventory_slots - 1)) candidate(slot)
-      where character.id = v_property_item.character_id
-        and not exists (
-          select 1 from public.inventory_items occupied
-          where occupied.character_id = character.id
-            and occupied.id <> v_property_item.id
-            and occupied.parent_item_id is null
-            and occupied.loadout_slot is null
-            and occupied.slot_index = candidate.slot
-            and not (occupied.is_storage and occupied.storage_active)
-        )
-      order by candidate.slot limit 1;
-      if v_slot is null then
-        update public.characters
-        set inventory_slots = inventory_slots + 1
-        where id = v_property_item.character_id
-        returning inventory_slots - 1 into v_slot;
-      end if;
-      update public.inventory_items
-      set storage_active = false, slot_index = v_slot
-      where id = v_property_item.id;
-    else
-      update public.inventory_items set storage_active = false where id = v_property_item.id;
-    end if;
+    perform public.ensure_character_additional_storage_activation(v_character_id);
   end loop;
+
+  if exists (
+    select 1 from storage_repair_before original
+    full join public.inventory_items item on item.id = original.id
+    where original.fingerprint is distinct from md5((
+      case when item.parent_item_id is null and item.loadout_slot is null
+          and item.character_id is not null and item.is_storage
+          and public.additional_storage_kind(item.item_name, item.item_type) is not null
+        then to_jsonb(item) - array['storage_active','storage_recovery','slot_index','updated_at']
+        else to_jsonb(item)
+      end
+    )::text)
+  ) then raise exception 'Storage reconciliation changed an item ID, owner, metadata, or contents.'; end if;
 end;
 $$;
 
@@ -6745,6 +6671,9 @@ alter table public.inventory_items add constraint inventory_items_canonical_loca
   ((character_id is not null)::integer + (property_id is not null)::integer) = 1
   and slot_index >= 0
   and (property_id is null or loadout_slot is null)
+  and (not storage_recovery or (
+    character_id is not null and parent_item_id is null and loadout_slot is null and is_storage and storage_active
+  ))
 );
 
 create unique index inventory_character_root_slot_unique
@@ -6754,7 +6683,7 @@ create unique index inventory_character_root_slot_unique
 create unique index inventory_character_active_storage_kind_unique
   on public.inventory_items(character_id, public.additional_storage_kind(item_name, item_type))
   where character_id is not null and parent_item_id is null and loadout_slot is null
-    and is_storage and storage_active
+    and is_storage and storage_active and not storage_recovery
     and public.additional_storage_kind(item_name, item_type) is not null;
 create unique index inventory_property_root_slot_unique
   on public.inventory_items(property_id, slot_index)
@@ -6819,7 +6748,12 @@ begin
   elsif p_loadout_slot is null then
     select * into v_character from public.characters where id = p_character_id;
     if v_character.id is null then raise exception 'Character not found.'; end if;
-    if p_slot_index >= v_character.inventory_slots then raise exception 'That inventory slot does not exist.'; end if;
+    if p_slot_index >= v_character.inventory_slots and not (
+      p_slot_index = 0 and exists (
+        select 1 from public.inventory_items item where item.id = p_item_id
+          and item.character_id = p_character_id and item.is_storage and item.storage_active
+      )
+    ) then raise exception 'That inventory slot does not exist.'; end if;
   end if;
 
   if p_loadout_slot = 'active-pet' and not v_is_pet then raise exception 'Only animals can occupy active pet slots.'; end if;
@@ -6847,6 +6781,7 @@ begin
   ) then
     raise exception 'Only a carried root additional-storage item can be active.';
   end if;
+  if new.storage_active and new.slot_index = 0 then return new; end if;
   perform public.assert_inventory_item_placement(
     new.id, new.item_name, new.item_type, new.character_id, new.property_id,
     new.parent_item_id, new.slot_index, new.loadout_slot
@@ -6859,6 +6794,116 @@ drop trigger if exists validate_inventory_item_placement_trigger on public.inven
 create trigger validate_inventory_item_placement_trigger
 before insert or update of character_id, property_id, parent_item_id, slot_index, loadout_slot, item_name, item_type, is_storage, storage_active
 on public.inventory_items for each row execute function public.validate_inventory_item_placement();
+
+create or replace function public.inventory_recovery_root(p_item_id uuid)
+returns uuid language sql stable set search_path = public as $$
+  with recursive ancestry as (
+    select id, parent_item_id, storage_recovery from public.inventory_items where id = p_item_id
+    union
+    select parent.id, parent.parent_item_id, parent.storage_recovery
+    from public.inventory_items parent join ancestry child on parent.id = child.parent_item_id
+  )
+  select id from ancestry where storage_recovery limit 1
+$$;
+
+create or replace function public.protect_recovery_storage()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op <> 'INSERT' then
+    if old.storage_recovery then
+      if tg_op = 'DELETE' then raise exception 'Temporary Storage cannot be removed.'; end if;
+      if (to_jsonb(new) - 'updated_at') is not distinct from (to_jsonb(old) - 'updated_at') then return new; end if;
+      if new.storage_recovery
+        or (to_jsonb(new) - array['storage_active','storage_recovery','slot_index','updated_at'])
+          is distinct from (to_jsonb(old) - array['storage_active','storage_recovery','slot_index','updated_at'])
+        or exists (select 1 from public.inventory_items where parent_item_id = old.id)
+      then raise exception 'Withdraw the items from Temporary Storage first.'; end if;
+      return new;
+    end if;
+
+    if old.parent_item_id is not null and public.inventory_recovery_root(old.parent_item_id) is not null then
+      if tg_op = 'DELETE' then
+        if current_setting('app.recovery_withdraw_merge', true) is distinct from old.id::text then
+          raise exception 'Withdraw this item from Temporary Storage before using or discarding it.';
+        end if;
+      elsif (to_jsonb(new) - array['character_id','property_id','parent_item_id','slot_index','loadout_slot','updated_at'])
+        is distinct from (to_jsonb(old) - array['character_id','property_id','parent_item_id','slot_index','loadout_slot','updated_at'])
+      then raise exception 'Withdraw this item from Temporary Storage before changing or using it.'; end if;
+    end if;
+    if tg_op = 'DELETE' then return old; end if;
+  end if;
+
+  if new.storage_recovery then raise exception 'Temporary Storage can only be assigned during recovery.'; end if;
+  if new.parent_item_id is not null
+    and (tg_op = 'INSERT' or new.parent_item_id is distinct from old.parent_item_id) then
+    if public.inventory_recovery_root(new.parent_item_id) is not null then
+      raise exception 'Temporary Storage is withdrawal only.';
+    end if;
+    if exists (
+      select 1 from public.inventory_items parent
+      where parent.id = new.parent_item_id and parent.character_id is not null
+        and parent.parent_item_id is null and not parent.storage_active
+        and public.additional_storage_kind(parent.item_name, parent.item_type) is not null
+    ) then raise exception 'Activate this storage before adding items.'; end if;
+    if new.is_storage and public.additional_storage_kind(new.item_name, new.item_type) is not null
+      and exists (select 1 from public.inventory_items where parent_item_id = new.id)
+    then raise exception 'Empty this storage before placing it inside another container.'; end if;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger protect_recovery_storage_trigger
+before insert or update or delete on public.inventory_items
+for each row execute function public.protect_recovery_storage();
+
+create or replace function public.reconcile_additional_storage_after_move()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_table_name = 'characters' then
+    if exists (select 1 from public.inventory_items where character_id = new.id and storage_recovery) then
+      perform public.ensure_character_additional_storage_activation(new.id);
+    end if;
+    return null;
+  end if;
+  if tg_op <> 'INSERT' and old.character_id is not null and (
+    (old.parent_item_id is null and old.loadout_slot is null and not old.storage_recovery and (
+      old.is_storage or exists (
+        select 1 from public.inventory_items pending where pending.character_id = old.character_id and pending.storage_recovery
+      )
+    ))
+    or (old.parent_item_id is not null and exists (
+      select 1 from public.inventory_items parent where parent.id = old.parent_item_id and parent.storage_recovery
+    ))
+  ) then
+    if tg_op = 'DELETE' or
+      (new.character_id, new.parent_item_id, new.loadout_slot)
+      is distinct from (old.character_id, old.parent_item_id, old.loadout_slot)
+      or public.additional_storage_kind(new.item_name, new.item_type)
+        is distinct from public.additional_storage_kind(old.item_name, old.item_type)
+    then perform public.ensure_character_additional_storage_activation(old.character_id); end if;
+  end if;
+  if tg_op <> 'DELETE' and new.character_id is not null
+    and new.parent_item_id is null and new.loadout_slot is null and new.is_storage
+    and not new.storage_active
+    and public.additional_storage_kind(new.item_name, new.item_type) is not null
+    and (tg_op = 'INSERT' or (not old.storage_recovery and not old.storage_active)
+      or (new.character_id, new.parent_item_id, new.loadout_slot)
+        is distinct from (old.character_id, old.parent_item_id, old.loadout_slot))
+  then
+    perform public.ensure_character_additional_storage_activation(new.character_id);
+    if exists (
+      select 1 from public.inventory_items item where item.id = new.id and not item.storage_active
+        and item.character_id = new.character_id and item.parent_item_id is null and item.loadout_slot is null
+        and exists (select 1 from public.inventory_items child where child.parent_item_id = item.id)
+    ) then raise exception 'Empty this storage before moving it to a character with the same storage type.'; end if;
+  end if;
+  return null;
+end;
+$$;
+
+revoke execute on function public.inventory_recovery_root(uuid), public.protect_recovery_storage(),
+  public.reconcile_additional_storage_after_move() from public, anon, authenticated;
 
 create or replace function public.storage_property_accessible(
   p_profile public.profiles,
@@ -6957,73 +7002,6 @@ begin
 end;
 $$;
 
-create or replace function public.ensure_character_additional_storage_activation(p_character_id uuid)
-returns void
-language plpgsql
-security definer
-set search_path = public
-as $$
-declare
-  v_kind text;
-  v_candidate_id uuid;
-begin
-  if p_character_id is null then return; end if;
-
-  update public.inventory_items item
-  set storage_active = false,
-      updated_at = now()
-  where item.character_id = p_character_id
-    and item.storage_active
-    and (
-      item.property_id is not null
-      or item.parent_item_id is not null
-      or item.loadout_slot is not null
-      or not item.is_storage
-      or public.additional_storage_kind(item.item_name, item.item_type) is null
-    );
-
-  for v_kind in
-    select distinct public.additional_storage_kind(item.item_name, item.item_type)
-    from public.inventory_items item
-    where item.character_id = p_character_id
-      and item.property_id is null
-      and item.parent_item_id is null
-      and item.loadout_slot is null
-      and item.is_storage
-      and public.additional_storage_kind(item.item_name, item.item_type) is not null
-  loop
-    if not exists (
-      select 1 from public.inventory_items active
-      where active.character_id = p_character_id
-        and active.property_id is null
-        and active.parent_item_id is null
-        and active.loadout_slot is null
-        and active.is_storage
-        and active.storage_active
-        and public.additional_storage_kind(active.item_name, active.item_type) = v_kind
-    ) then
-      select item.id into v_candidate_id
-      from public.inventory_items item
-      where item.character_id = p_character_id
-        and item.property_id is null
-        and item.parent_item_id is null
-        and item.loadout_slot is null
-        and item.is_storage
-        and not item.storage_active
-        and public.additional_storage_kind(item.item_name, item.item_type) = v_kind
-      order by item.created_at, item.id
-      limit 1;
-      if v_candidate_id is not null then
-        update public.inventory_items
-        set storage_active = true, slot_index = 0, updated_at = now()
-        where id = v_candidate_id;
-      end if;
-    end if;
-    v_candidate_id := null;
-  end loop;
-end;
-$$;
-
 create or replace function public.move_inventory_item_instance(
   p_profile public.profiles,
   p_actor_character_id uuid,
@@ -7105,7 +7083,9 @@ begin
   if v_target.id is not null and v_item.loadout_slot is null and p_destination_loadout_slot is null
       and public.inventory_items_stackable(v_target, v_item) then
     update public.inventory_items set quantity = quantity + v_item.quantity, updated_at = now() where id = v_target.id;
+    perform set_config('app.recovery_withdraw_merge', v_item.id::text, true);
     delete from public.inventory_items where id = v_item.id;
+    perform set_config('app.recovery_withdraw_merge', '', true);
     return v_target.id;
   end if;
 
@@ -7340,8 +7320,6 @@ begin
     update public.inventory_items
     set display_name = nullif(left(trim(coalesce(v_patch->>'displayName', '')), 80), ''), updated_at = now()
     where id = v_item.id returning * into v_item;
-  elsif public.normalize_item_type(v_item.item_type) <> 'pet' and v_item.display_name is not null then
-    update public.inventory_items set display_name = null, updated_at = now() where id = v_item.id returning * into v_item;
   end if;
 
   if v_patch ? 'spellBookForm' then
@@ -7360,7 +7338,7 @@ begin
         select 1 from public.inventory_items active
         where active.character_id = v_item.character_id and active.id <> v_item.id
           and active.parent_item_id is null and active.loadout_slot is null
-          and active.is_storage and active.storage_active
+          and active.is_storage and active.storage_active and not active.storage_recovery
           and public.additional_storage_kind(active.item_name, active.item_type) = v_storage_kind
       ) then raise exception 'Only one % can be active additional storage.', v_item.item_name; end if;
       update public.inventory_items
@@ -7484,6 +7462,7 @@ as $$
     'isAccessory', p_item.is_accessory,
     'isStorage', p_item.is_storage,
     'storageActive', p_item.storage_active,
+    'storageRecovery', p_item.storage_recovery,
     'storageCapacity', p_item.storage_capacity,
     'modifiers', public.inventory_item_effective_modifiers(p_item),
     'effects', public.inventory_equipment_effects(p_item),
@@ -7645,6 +7624,9 @@ declare
   v_carrier public.characters%rowtype;
   v_property public.storage_properties%rowtype;
 begin
+  if p_storage.storage_recovery or (p_storage.character_id is not null and not p_storage.storage_active) then
+    return false;
+  end if;
   if p_profile.role = 'dm'::public.user_role then return true; end if;
   if p_storage.property_id is not null then
     select * into v_property from public.storage_properties where id = p_storage.property_id;
@@ -7690,14 +7672,16 @@ set search_path = public, extensions
 as $$
 declare
   v_profile public.profiles%rowtype;
+  v_can_view_recovery boolean;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
   if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
   if not exists (select 1 from public.characters where id = p_character_id) then
     raise exception 'Character not found.';
   end if;
+  select v_profile.role = 'dm'::public.user_role or owner_user_id = v_profile.id
+    into v_can_view_recovery from public.characters where id = p_character_id;
   perform public.ensure_dm_testing_wallet(p_character_id);
-  perform public.ensure_character_additional_storage_activation(p_character_id);
 
   return jsonb_build_object(
     'equipmentState', (select jsonb_build_object(
@@ -7711,9 +7695,11 @@ begin
           item.slot_index, item.item_name), '[]'::jsonb)
       from public.inventory_items item
       where item.character_id = p_character_id
-        and (
-          item.parent_item_id is null
-          or public.inventory_portable_property_root(item.id) is null
+        and (not item.storage_recovery or v_can_view_recovery)
+        and (item.parent_item_id is null or (
+          case when public.inventory_recovery_root(item.parent_item_id) is not null then v_can_view_recovery
+            else public.inventory_portable_property_root(item.id) is null end
+          )
         )
     ),
     'wallet', public.wallet_balances_for_character(p_character_id)
@@ -7839,6 +7825,7 @@ begin
     left join public.storage_properties fixed on fixed.id = item.property_id
     where item.parent_item_id is null and item.loadout_slot is null and item.is_storage
       and public.portable_property_kind(item.item_name, item.item_type) is not null
+      and not item.storage_recovery and (item.character_id is null or item.storage_active)
       and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id
   )
   select coalesce(jsonb_agg(payload order by display_order, created_at, id), '[]'::jsonb) into v_homes from homes;
@@ -7850,6 +7837,7 @@ begin
     left join public.storage_properties fixed on fixed.id = item.property_id
     where item.id = p_selected_home_id and item.parent_item_id is null and item.loadout_slot is null
       and public.portable_property_kind(item.item_name, item.item_type) is not null
+      and not item.storage_recovery and (item.character_id is null or item.storage_active)
       and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id;
     if v_selected_mobile.id is not null then v_selected_source := 'mobile'; v_selected_id := v_selected_mobile.id; end if;
   elsif p_selected_home_id is not null then
@@ -7877,6 +7865,7 @@ begin
       left join public.storage_properties fixed on fixed.id = item.property_id
       where item.parent_item_id is null and item.loadout_slot is null
         and public.portable_property_kind(item.item_name, item.item_type) is not null
+        and not item.storage_recovery and (item.character_id is null or item.storage_active)
         and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id
     ) candidate
     order by candidate.accessible desc, candidate.is_main desc,
@@ -8103,7 +8092,11 @@ create or replace function public.first_free_container_slot(p_parent_item_id uui
 returns integer language sql stable set search_path = public as $$
   select candidate.slot from public.inventory_items parent
   cross join lateral generate_series(0, greatest(0, parent.storage_capacity - 1)) candidate(slot)
-  where parent.id = p_parent_item_id and not exists (
+  where parent.id = p_parent_item_id and parent.storage_capacity > 0
+    and public.inventory_recovery_root(parent.id) is null
+    and not (parent.character_id is not null and parent.parent_item_id is null and not parent.storage_active
+      and public.additional_storage_kind(parent.item_name, parent.item_type) is not null)
+    and not exists (
     select 1 from public.inventory_items item where item.parent_item_id = parent.id and item.loadout_slot is null and item.slot_index = candidate.slot
   ) order by candidate.slot limit 1
 $$;
@@ -8111,7 +8104,7 @@ $$;
 create or replace function public.first_free_character_slot(p_character_id uuid)
 returns integer language sql stable set search_path = public as $$
   select candidate.slot from public.characters character
-  cross join lateral generate_series(0, greatest(0, character.inventory_slots - 1)) candidate(slot)
+  cross join lateral generate_series(0, character.inventory_slots - 1) candidate(slot)
   where character.id = p_character_id and not exists (
     select 1 from public.inventory_items item where item.character_id = character.id and item.parent_item_id is null and item.loadout_slot is null and item.slot_index = candidate.slot
       and not (item.is_storage and item.storage_active)
@@ -8761,6 +8754,8 @@ declare
   v_carrier public.characters%rowtype;
   v_actor_city_key text;
 begin
+  if p_item.storage_recovery or (p_item.parent_item_id is not null
+    and public.inventory_recovery_root(p_item.parent_item_id) is not null) then return false; end if;
   if p_item.character_id = p_actor.id then return true; end if;
   v_actor_city_key := coalesce(p_actor.location_city_key,
     (select city.city_key from public.cities city where lower(trim(city.name)) = lower(trim(p_actor.location_name)) limit 1),
@@ -8781,14 +8776,15 @@ begin
   )
   select * into v_root from ancestry where parent_item_id is null order by id limit 1;
   if v_root.id is null or v_root.character_id is null then return false; end if;
+  if v_root.storage_recovery or not v_root.storage_active then return false; end if;
   select * into v_carrier from public.characters where id = v_root.character_id;
   if v_carrier.owner_user_id is distinct from p_actor.owner_user_id
     or not public.characters_share_location(v_carrier, p_actor)
   then return false; end if;
-  return (
-    public.portable_property_kind(v_root.item_name, v_root.item_type) = 'house'
-    or public.inventory_item_is_wagon(v_root.item_name, v_root.item_type)
-  ) and public.inventory_storage_visible_to_profile(p_profile, v_root, v_carrier);
+  if public.portable_property_kind(v_root.item_name, v_root.item_type) = 'house' then
+    return public.mobile_property_accessible(p_profile, v_root, p_actor.id);
+  end if;
+  return public.inventory_storage_visible_to_profile(p_profile, v_root, v_carrier);
 end;
 $$;
 
@@ -8812,6 +8808,8 @@ as $$
     select 0 as source_order, 'inventory'::text as source, item.*
     from actor join public.inventory_items item on item.character_id = actor.id
     where item.loadout_slot is null
+      and not item.storage_recovery
+      and (item.parent_item_id is null or public.inventory_recovery_root(item.parent_item_id) is null)
       and not exists (
         with recursive ancestry as (
           select candidate.id, candidate.parent_item_id, candidate.item_name, candidate.item_type
@@ -8837,6 +8835,7 @@ as $$
       'house'::text, item.*
     from actor
     join public.inventory_items mobile on mobile.parent_item_id is null
+      and mobile.storage_active and not mobile.storage_recovery
       and public.portable_property_kind(mobile.item_name, mobile.item_type) = 'house'
     join public.characters carrier on carrier.id = mobile.character_id and carrier.owner_user_id = actor.owner_user_id
       and coalesce(carrier.location_city_key, nullif(public.safe_slug(carrier.location_name), ''), 'wild') = actor.city_key
@@ -9182,14 +9181,14 @@ begin
   select * into v_target from public.characters where id = p_to_character_id;
   if v_storage.id is null or not v_storage.is_storage then raise exception 'Storage container is no longer available.'; end if;
   if v_target.id is null then raise exception 'Receiving character was not found.'; end if;
+  if v_storage.storage_recovery then raise exception 'Temporary Storage cannot be gifted or traded.'; end if;
   if v_storage.loadout_slot is not null then raise exception 'Unequip that storage container before moving it.'; end if;
 
   v_source_owner_user_id := public.inventory_item_owner_user_id(v_storage);
   v_source_character_id := v_storage.character_id;
   v_storage_kind := public.additional_storage_kind(v_storage.item_name, v_storage.item_type);
   v_portable_kind := public.portable_property_kind(v_storage.item_name, v_storage.item_type);
-  v_activate := v_portable_kind is null
-    and v_storage_kind is not null
+  v_activate := v_storage_kind is not null
     and not exists (
     select 1 from public.inventory_items active
     where active.character_id = v_target.id
@@ -9197,10 +9196,10 @@ begin
       and active.parent_item_id is null
       and active.loadout_slot is null
       and active.is_storage
-      and active.storage_active
+      and active.storage_active and not active.storage_recovery
       and public.additional_storage_kind(active.item_name, active.item_type) = v_storage_kind
     );
-  if v_portable_kind is null and not v_activate
+  if not v_activate
     and exists (select 1 from public.inventory_items child where child.parent_item_id = v_storage.id) then
     raise exception 'That character already has active % storage. Empty this container before gifting or trading it.', v_storage.item_name;
   end if;
@@ -9260,6 +9259,9 @@ begin
   select * into v_target_character from public.characters where id = p_to_character_id;
   if v_source.id is null or v_source.character_id is distinct from p_from_character_id then raise exception 'A trade item is no longer held by the expected character.'; end if;
   if v_target_character.id is null then raise exception 'Receiving character was not found.'; end if;
+  if v_source.storage_recovery or (v_source.parent_item_id is not null and public.inventory_recovery_root(v_source.parent_item_id) is not null) then
+    raise exception 'Withdraw this item from Temporary Storage before gifting or trading it.';
+  end if;
   if v_source.loadout_slot is not null and public.normalize_item_type(v_source.item_type) <> 'pet' then raise exception 'A trade item is currently equipped.'; end if;
   v_quantity := public.assert_inventory_item_quantity(v_source, greatest(0.5, coalesce(p_quantity, 1)));
   if v_quantity > v_source.quantity then raise exception 'A trade item quantity is no longer available.'; end if;
@@ -9393,6 +9395,7 @@ create or replace function public.inventory_storage_visible_to_profile(
 returns boolean language sql stable set search_path = public as $$
   select coalesce(p_storage.is_storage, false)
     and coalesce(p_storage.storage_active, false)
+    and not p_storage.storage_recovery
     and p_storage.parent_item_id is null
     and p_storage.loadout_slot is null
     and (
@@ -9714,15 +9717,6 @@ begin
   end loop;
 
   if exists (
-    select 1
-    from public.inventory_items item
-    where public.portable_property_kind(item.item_name, item.item_type) is not null
-      and item.storage_active
-  ) then
-    raise exception 'Canonical storage validation failed: a Wagon Home or Caged Wagon is deployed as bonus storage.';
-  end if;
-
-  if exists (
     select 1 from public.inventory_items item
     where item.storage_active and (
       item.character_id is null
@@ -9743,6 +9737,7 @@ begin
       and item.parent_item_id is null
       and item.loadout_slot is null
       and item.is_storage
+      and not item.storage_recovery
       and public.additional_storage_kind(item.item_name, item.item_type) is not null
     group by item.character_id, public.additional_storage_kind(item.item_name, item.item_type)
     having count(*) filter (where item.storage_active) <> 1
@@ -11566,5 +11561,14 @@ grant execute on function public.save_campaign_session(text,uuid,integer,jsonb) 
 grant execute on function public.cancel_campaign_session(text,uuid,integer) to anon,authenticated;
 grant execute on function public.save_campaign_rsvp(text,uuid,integer,text) to anon,authenticated;
 -- AVAILABILITY_AND_SESSIONS_END
+
+-- Inspect final locations, not the transient slots used during swaps.
+create constraint trigger reconcile_additional_storage_trigger
+after insert or update or delete on public.inventory_items deferrable initially deferred
+for each row execute function public.reconcile_additional_storage_after_move();
+create trigger settle_recovery_after_capacity_change
+after update of inventory_slots on public.characters for each row
+when (new.inventory_slots > old.inventory_slots)
+execute function public.reconcile_additional_storage_after_move();
 
 commit;

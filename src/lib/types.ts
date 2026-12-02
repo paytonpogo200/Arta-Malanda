@@ -216,6 +216,7 @@ export type InventoryItem = {
   isAccessory: boolean;
   isStorage: boolean;
   storageActive: boolean;
+  storageRecovery: boolean;
   storageCapacity: number;
   modifiers: LoadoutModifiers;
   enchantment?: string;

@@ -64,7 +64,8 @@ type SpellBookUseResult = {
 };
 
 function sameContainer(item: InventoryItem, parentItemId: string | null) {
-  return (item.parentItemId ?? null) === parentItemId && item.loadoutSlot === null;
+  return (item.parentItemId ?? null) === parentItemId && item.loadoutSlot === null
+    && (parentItemId !== null || !isActiveStorage(item));
 }
 
 function isReadableBookItem(item: InventoryItem) {
@@ -92,9 +93,8 @@ function isActiveStorage(item: Pick<InventoryItem, 'isStorage' | 'storageActive'
 }
 
 function isDormantAdditionalStorage(item: Pick<InventoryItem, 'name' | 'isStorage' | 'storageActive' | 'type'>) {
-  if (!item.isStorage || item.storageActive || item.type !== 'storage') return false;
-  const normalized = item.name.toLowerCase();
-  return !normalized.includes('wagon home') && !normalized.includes('caged wagon');
+  return item.isStorage && !item.storageActive && item.type === 'storage'
+    && /wagon home|caged wagon|bag of holding|(?:heavy|light) (?:wagon|duffle)|back bag|backpack|pouch/i.test(item.name);
 }
 
 function isWagonStorage(item: Pick<InventoryItem, 'name' | 'isStorage' | 'storageActive'>) {
@@ -362,9 +362,37 @@ export function InventoryPanel({
   }, [loadCatalog]);
   useLiveRefresh(['assets'], loadCatalog);
 
-  const mainItems = useMemo(() => items.filter((item) => sameContainer(item, null) && !isActiveStorage(item)), [items]);
+  const mainItems = useMemo(() => items.filter((item) => sameContainer(item, null)), [items]);
   const itemByMainSlot = useMemo(() => new Map(mainItems.map((item) => [item.slotIndex, item])), [mainItems]);
   const storageItems = useMemo(() => items.filter(isActiveStorage), [items]);
+  const itemsByParent = useMemo(() => {
+    const groups = new Map<string, InventoryItem[]>();
+    for (const item of items) {
+      if (!item.parentItemId || item.loadoutSlot) continue;
+      const group = groups.get(item.parentItemId) ?? [];
+      group.push(item);
+      groups.set(item.parentItemId, group);
+    }
+    return groups;
+  }, [items]);
+  const recoveryItemIds = useMemo(() => {
+    const recovery = new Set(items.filter((item) => item.storageRecovery).map((item) => item.id));
+    const byId = new Map(items.map((item) => [item.id, item]));
+    for (const item of items) {
+      const visited = new Set([item.id]);
+      let parent = item.parentItemId;
+      while (parent && !visited.has(parent)) {
+        if (recovery.has(parent)) {
+          recovery.add(item.id);
+          break;
+        }
+        visited.add(parent);
+        parent = byId.get(parent)?.parentItemId ?? null;
+      }
+    }
+    return recovery;
+  }, [items]);
+  const isRecovering = Boolean(modal?.item && recoveryItemIds.has(modal.item.id));
   const nearbyWagonItemIds = useMemo(() => new Set(nearbyWagonItems.map((item) => item.id)), [nearbyWagonItems]);
   const filteredCatalog = useMemo(() => {
     const search = catalogSearch.trim();
@@ -377,11 +405,11 @@ export function InventoryPanel({
   const availableRunes = useMemo<AvailableRune[]>(() => {
     if (!modal?.item || !canApplyRune(modal.item)) return [];
     const inventoryRunes = items
-      .filter((item) => item.type === 'rune' && item.quantity > 0)
+      .filter((item) => item.type === 'rune' && item.quantity > 0 && !recoveryItemIds.has(item.id))
       .map((item) => ({ source: 'inventory' as const, item }));
     const homeRunes = houseRunes.map((item) => ({ source: 'house' as const, item }));
     return [...inventoryRunes, ...homeRunes].sort((a, b) => a.item.name.localeCompare(b.item.name) || a.source.localeCompare(b.source));
-  }, [houseRunes, items, modal?.item]);
+  }, [houseRunes, items, modal?.item, recoveryItemIds]);
   const tradeTargets = useMemo(() => (tradeCharacters ?? [])
     .filter((entry) => entry.id !== character.id && Boolean(entry.ownerUserId))
     .sort((a, b) => a.name.localeCompare(b.name)), [character.id, tradeCharacters]);
@@ -390,8 +418,8 @@ export function InventoryPanel({
     .filter((item) => (!item.loadoutSlot || item.type === 'pet') && item.quantity > 0)
     .sort((a, b) => (a.slotIndex - b.slotIndex) || a.name.localeCompare(b.name)), [targetPreview]);
   const ownTradeItems = useMemo(() => items
-    .filter((item) => (!item.loadoutSlot || item.type === 'pet') && item.quantity > 0)
-    .sort((a, b) => (a.slotIndex - b.slotIndex) || a.name.localeCompare(b.name)), [items]);
+    .filter((item) => (!item.loadoutSlot || item.type === 'pet') && item.quantity > 0 && !recoveryItemIds.has(item.id))
+    .sort((a, b) => (a.slotIndex - b.slotIndex) || a.name.localeCompare(b.name)), [items, recoveryItemIds]);
   const battleStats = characterSheetStats(character);
   const peacefulRestorationTargets = useMemo(() => spellBookTargets
     .filter((entry) => entry.id !== character.id && entry.kind === 'player')
@@ -640,6 +668,7 @@ export function InventoryPanel({
     const movingItem = items.find((item) => item.id === itemId);
     if (movingItem && sameContainer(movingItem, parentItemId) && movingItem.slotIndex === slot && !movingItem.loadoutSlot) return;
     const targetStorage = parentItemId ? items.find((item) => item.id === parentItemId) : null;
+    if (parentItemId && recoveryItemIds.has(parentItemId)) return;
     if (movingItem?.type === 'pet' && !targetStorage) {
       setError('Animals can only occupy the active pet slot or a stable slot.');
       return;
@@ -655,6 +684,11 @@ export function InventoryPanel({
 
     setTarget(`${parentItemId ?? 'main'}:${slot}`);
     const targetItem = items.find((item) => item.id !== itemId && sameContainer(item, parentItemId) && item.slotIndex === slot);
+    if (movingItem && recoveryItemIds.has(itemId) && targetItem && !inventoryItemsCanStack(targetItem, movingItem)) {
+      setError('Choose an empty slot or a matching stack to withdraw this item.');
+      setTarget(null);
+      return;
+    }
     let optimisticItems = items;
     if (movingItem) {
       if (targetItem && inventoryItemsCanStack(targetItem, movingItem)) {
@@ -1646,37 +1680,66 @@ export function InventoryPanel({
             <div className="mt-5 space-y-2">
               <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Additional Storage</h3></div>
               {storageItems.map((storage) => {
-                const childItems = items.filter((item) => sameContainer(item, storage.id));
-                const childBySlot = new Map(childItems.map((item) => [item.slotIndex, item]));
+                const childItems = itemsByParent.get(storage.id) ?? [];
+                const temporary = storage.storageRecovery;
+                const portable = /wagon home|caged wagon/i.test(storage.name);
+                const recoveryFolders = [storage];
+                const visited = new Set([storage.id]);
+                if (temporary) {
+                  for (const folder of recoveryFolders) {
+                    for (const child of itemsByParent.get(folder.id) ?? []) {
+                      if (!visited.has(child.id) && itemsByParent.has(child.id)) {
+                        recoveryFolders.push(child);
+                        visited.add(child.id);
+                      }
+                    }
+                  }
+                }
+                const renderSlots = (container: InventoryItem) => {
+                  const contents = itemsByParent.get(container.id) ?? [];
+                  const childBySlot = new Map(contents.map((item) => [item.slotIndex, item]));
+                  const slots = temporary ? contents.map((item) => item.slotIndex).sort((a, b) => a - b)
+                    : Array.from({ length: container.storageCapacity }, (_, slot) => slot);
+                  return <div key={container.id} className="border-t border-[var(--line)] p-3">
+                    {container.id !== storage.id && <h4 className="mb-2 text-sm font-bold">{container.displayName || container.name}</h4>}
+                    <div className="inventory-grid grid grid-cols-2 gap-2 min-[430px]:grid-cols-3 sm:grid-cols-4 lg:grid-cols-5">
+                      {slots.map((slot) => {
+                        const item = childBySlot.get(slot);
+                        return <InventorySlot
+                          key={slot}
+                          slot={slot}
+                          item={item}
+                          canEdit={canManage}
+                          canAdd={canAdd && !temporary}
+                          canDrop={canManage && !temporary}
+                          target={target === `${container.id}:${slot}`}
+                          onOpen={() => openSlot(slot, container.id, item)}
+                          onDropItem={(itemId) => moveItem(itemId, slot, container.id)}
+                        />;
+                      })}
+                    </div>
+                  </div>;
+                };
                 return (
                   <details key={storage.id} className="rounded-2xl border border-[#d1a85b2f] bg-black/15">
                     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3">
-                      <span className="flex items-center gap-2 font-black"><PackageOpen size={16} className="text-[var(--brass)]" /> {storage.name}</span>
+                      <span className="flex items-center gap-2 font-black"><PackageOpen size={16} className="text-[var(--brass)]" /> {temporary ? (childItems.length ? 'Temporary Storage' : 'Packed storage awaiting an inventory slot') : storage.displayName || storage.name}</span>
                       <span className="flex shrink-0 flex-wrap justify-end gap-1.5 text-xs text-[var(--muted)]">
-                        {isWagonStorage(storage) && <span className="rounded-full border border-[#56e2c2]/35 bg-[#56e2c2]/10 px-2 py-1 font-black uppercase text-[#56e2c2]">Shared at {character.locationName || 'current location'}</span>}
-                        <span>{childItems.length}/{storage.storageCapacity} slots</span>
+                        {!temporary && isWagonStorage(storage) && <span className="rounded-full border border-[#56e2c2]/35 bg-[#56e2c2]/10 px-2 py-1 font-black uppercase text-[#56e2c2]">Shared at {character.locationName || 'current location'}</span>}
+                        {temporary ? <span className="font-bold text-[var(--brass)]">Withdrawal only</span>
+                          : <span>{portable ? storage.storageCapacity : `${childItems.length}/${storage.storageCapacity}`} slots</span>}
                       </span>
                     </summary>
-                    <div className="flex justify-end border-t border-[var(--line)] px-3 py-2">
-                      <Button variant="secondary" className="px-3 py-2 text-xs" onClick={() => openSlot(storage.slotIndex, storage.parentItemId, storage)}>Inspect storage</Button>
-                    </div>
-                    <div className="inventory-grid grid grid-cols-2 gap-2 border-t border-[var(--line)] p-3 min-[430px]:grid-cols-3 sm:grid-cols-4 lg:grid-cols-5">
-                      {Array.from({ length: storage.storageCapacity }, (_, slot) => {
-                        const item = childBySlot.get(slot);
-                        return (
-                          <InventorySlot
-                            key={slot}
-                            slot={slot}
-                            item={item}
-                            canEdit={canManage}
-                            canAdd={canAdd}
-                            target={target === `${storage.id}:${slot}`}
-                            onOpen={() => openSlot(slot, storage.id, item)}
-                            onDropItem={(itemId) => moveItem(itemId, slot, storage.id)}
-                          />
-                        );
-                      })}
-                    </div>
+                    {temporary ? (
+                      <p className="border-t border-[var(--line)] px-3 py-2 text-sm text-[var(--muted)]">
+                        {storage.displayName || storage.name}. {childItems.length ? 'Withdraw the contents to return this container to your inventory when a slot is free.' : 'Make room in your inventory to receive this container.'}
+                      </p>
+                    ) : (
+                      <div className="flex justify-end border-t border-[var(--line)] px-3 py-2">
+                        <Button variant="secondary" className="px-3 py-2 text-xs" onClick={() => openSlot(storage.slotIndex, storage.parentItemId, storage)}>Inspect storage</Button>
+                      </div>
+                    )}
+                    {temporary ? childItems.length > 0 && recoveryFolders.map(renderSlots) : !portable && renderSlots(storage)}
                   </details>
                 );
               })}
@@ -1746,7 +1809,26 @@ export function InventoryPanel({
           {modal.item ? (
             <div className="space-y-3">
               <ItemInspection key={modal.item.id} item={modal.item} classes={classes} spells={spells} character={character} />
-              {modal.source !== 'wagon' && canManage && isPeacefulRestorationBook(modal.item) && (
+              {isRecovering && canManage && !modal.item.storageRecovery && (
+                <div className="flex flex-wrap gap-2">
+                  {modal.item.type === 'pet' ? (
+                    <>
+                      {!items.some((item) => item.loadoutSlot === 'active-pet') && <Button variant="teal" disabled={saving} onClick={() => equipItem(modal.item!.id, 'active-pet')}>Move to active pet</Button>}
+                      <Button variant="secondary" disabled={saving} onClick={() => sendToHouse(modal.item!)}>Send to stable</Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant="teal" disabled={saving} onClick={() => {
+                        const slot = firstOpenSlot(items, null, character.inventorySlots);
+                        if (slot === null) setError('Your inventory is full.');
+                        else void moveItem(modal.item!.id, slot, null);
+                      }}>Withdraw to inventory</Button>
+                      {character.ownerUserId && <Button variant="secondary" disabled={saving} onClick={() => sendToHouse(modal.item!)}>Send to house</Button>}
+                    </>
+                  )}
+                </div>
+              )}
+              {!isRecovering && modal.source !== 'wagon' && canManage && isPeacefulRestorationBook(modal.item) && (
                 <div className="grid gap-2 rounded-2xl border border-[#55f2e8]/35 bg-black/15 p-3 sm:grid-cols-2">
                   <Button variant="secondary" disabled={saving} onClick={() => changeSpellBookForm(modal.item!)}>
                     Change to form {peacefulRestorationForm(modal.item) === 1 ? 2 : 1}
@@ -1762,7 +1844,7 @@ export function InventoryPanel({
                   <Button variant="teal" disabled={saving} onClick={() => takeFromWagon(modal.item!.id)}>Take to first open inventory slot</Button>
                 </div>
               )}
-              {modal.source !== 'wagon' && canManage && modal.item.type === 'pet' && (
+              {!isRecovering && modal.source !== 'wagon' && canManage && modal.item.type === 'pet' && (
                 <div className="grid gap-2">
                   {availableStables.length > 0 && (
                     <div className="grid gap-2 rounded-2xl border border-[var(--line)] bg-black/10 p-3">
@@ -1787,7 +1869,7 @@ export function InventoryPanel({
                   </form>
                 </div>
               )}
-              {modal.source !== 'wagon' && canManage && canApplyRune(modal.item) && (
+              {!isRecovering && modal.source !== 'wagon' && canManage && canApplyRune(modal.item) && (
                 <div className="grid gap-2 rounded-2xl border border-[#56e2c2]/30 bg-[#56e2c2]/10 p-3">
                   <div>
                     <p className="text-xs font-black uppercase tracking-wider text-[#56e2c2]">Apply rune</p>
@@ -1819,7 +1901,7 @@ export function InventoryPanel({
                   {runeError && <p className="text-xs font-black text-[var(--red)]">{runeError}</p>}
                 </div>
               )}
-              {modal.source !== 'wagon' && canManage && (
+              {!isRecovering && modal.source !== 'wagon' && canManage && (
                 <div className="grid gap-2">
                   {!modal.item.loadoutSlot && (
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -1874,10 +1956,10 @@ export function InventoryPanel({
                   </Button>
                 </div>
               )}
-              {modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type!=='book' && (
+              {!isRecovering && modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type!=='book' && (
                 <Button type="button" className="w-full" onClick={() => setWizard('edit')}>Edit item</Button>
               )}
-              {modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type==='book' && (
+              {!isRecovering && modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type==='book' && (
                 <form onSubmit={updateItem} className="grid gap-3 rounded-2xl border border-[var(--line)] bg-black/10 p-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-3">
                   {renderItemDraftControls()}
                   <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={!draft.name.trim() || saving}>Save item</Button>

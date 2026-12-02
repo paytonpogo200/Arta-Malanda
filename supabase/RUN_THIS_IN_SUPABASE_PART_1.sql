@@ -130,6 +130,7 @@ create table if not exists public.inventory_items (
   is_accessory boolean not null default false,
   is_storage boolean not null default false,
   storage_active boolean not null default false,
+  storage_recovery boolean not null default false,
   storage_capacity int not null default 0 check (storage_capacity between 0 and 500),
   modifiers jsonb not null default '{}'::jsonb check (jsonb_typeof(modifiers) = 'object'),
   enchantment text,
@@ -295,6 +296,7 @@ alter table public.inventory_items
   add column if not exists item_description text not null default '',
   add column if not exists is_accessory boolean not null default false,
   add column if not exists storage_active boolean not null default false,
+  add column if not exists storage_recovery boolean not null default false,
   add column if not exists enchantment text,
   add column if not exists rune_name text,
   add column if not exists material text,
@@ -2182,8 +2184,8 @@ immutable
 as $$
   select case
     when public.normalize_item_type(coalesce(p_item_type, 'storage')) <> 'storage' then null
-    when lower(coalesce(p_item_name, '')) like '%wagon home%' then null
-    when lower(coalesce(p_item_name, '')) like '%caged wagon%' then null
+    when lower(coalesce(p_item_name, '')) like '%wagon home%' then 'wagon-home'
+    when lower(coalesce(p_item_name, '')) like '%caged wagon%' then 'caged-wagon'
     when lower(coalesce(p_item_name, '')) like '%bag of holding%' then 'bag-of-holding'
     when lower(coalesce(p_item_name, '')) like '%heavy wagon%' then 'heavy-wagon'
     when lower(coalesce(p_item_name, '')) like '%light wagon%' then 'light-wagon'
@@ -2200,17 +2202,12 @@ returns boolean
 language sql
 stable
 as $$
-  select p_item.is_storage = true
-    and (
-      coalesce(p_item.storage_active, false)
-      or (
-        public.normalize_item_type(p_item.item_type) = 'storage'
-        and (
-          lower(coalesce(p_item.item_name, '')) like '%wagon home%'
-          or lower(coalesce(p_item.item_name, '')) like '%caged wagon%'
-        )
-      )
-    )
+  select p_item.is_storage
+    and not p_item.storage_recovery
+    and (p_item.storage_active or (
+      p_item.character_id is null
+      and public.additional_storage_kind(p_item.item_name, p_item.item_type) in ('wagon-home', 'caged-wagon')
+    ))
 $$;
 
 
@@ -3103,6 +3100,7 @@ as $$
     'isAccessory', p_item.is_accessory,
     'isStorage', p_item.is_storage,
     'storageActive', p_item.storage_active,
+    'storageRecovery', p_item.storage_recovery,
     'storageCapacity', p_item.storage_capacity,
     'modifiers', p_item.modifiers,
     'enchantment', p_item.enchantment,
@@ -3312,6 +3310,7 @@ as $$
       and i.item_type = 'storage'::text
       and i.is_storage = true
       and i.storage_active = true
+      and not i.storage_recovery
       and public.additional_storage_kind(i.item_name, i.item_type) = public.additional_storage_kind(p_item_name, 'storage')
       and public.additional_storage_kind(p_item_name, 'storage') is not null
   )
@@ -3844,6 +3843,7 @@ begin
           and i.loadout_slot is null
           and i.is_storage = true
           and i.storage_active = true
+          and not i.storage_recovery
           and public.additional_storage_kind(i.item_name, i.item_type) = v_storage_kind
       ) then
         raise exception 'Only one % can be active additional storage.', v_item.item_name;

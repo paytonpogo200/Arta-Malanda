@@ -12,6 +12,7 @@ export const InventorySlot = memo(function InventorySlot({
   item,
   canEdit,
   canAdd,
+  canDrop = canEdit,
   target,
   onOpen,
   onDropItem
@@ -20,6 +21,7 @@ export const InventorySlot = memo(function InventorySlot({
   item?: InventoryItem;
   canEdit: boolean;
   canAdd: boolean;
+  canDrop?: boolean;
   target?: boolean;
   onOpen: () => void;
   onDropItem: (itemId: string) => void;
@@ -41,13 +43,13 @@ export const InventorySlot = memo(function InventorySlot({
         event.dataTransfer.effectAllowed = 'move';
       }}
       onDragOver={(event) => {
-        if (canEdit && Array.from(event.dataTransfer.types).includes('application/x-arta-item')) {
+        if (canDrop && Array.from(event.dataTransfer.types).includes('application/x-arta-item')) {
           event.preventDefault();
           event.dataTransfer.dropEffect = 'move';
         }
       }}
       onDrop={(event) => {
-        if (!canEdit) return;
+        if (!canDrop) return;
         const itemId = event.dataTransfer.getData('application/x-arta-item');
         if (itemId) {
           event.preventDefault();

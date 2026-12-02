@@ -542,24 +542,23 @@ h3,
   line-height: 1.72;
   display: flow-root;
 }
-.book-rich-text p { margin: 0 0 .7rem; min-height: 1.72em; }
-.book-rich-text [data-book-size="1"] { font-size: .75rem; line-height: 1.64; }
-.book-rich-text [data-book-size="2"] { font-size: .875rem; line-height: 1.68; }
-.book-rich-text [data-book-size="3"] { font-size: 1rem; line-height: 1.72; }
-.book-rich-text [data-book-size="4"] { font-size: 1.125rem; line-height: 1.76; }
-.book-rich-text [data-book-size="5"] { font-size: 1.25rem; line-height: 1.8; }
-.book-rich-text [data-book-spacing="1"] { --book-line-spacing: 1.2; }
-.book-rich-text [data-book-spacing="2"] { --book-line-spacing: 1.45; }
+.book-rich-text p { margin: 0; min-height: 1lh; }
+.book-rich-text [data-book-size="1"] { font-size: .75rem; }
+.book-rich-text [data-book-size="2"] { font-size: .875rem; }
+.book-rich-text [data-book-size="3"] { font-size: 1rem; }
+.book-rich-text [data-book-size="4"] { font-size: 1.125rem; }
+.book-rich-text [data-book-size="5"] { font-size: 1.25rem; }
+.book-rich-text [data-book-spacing="1"] { --book-line-spacing: 1.52; }
+.book-rich-text [data-book-spacing="2"] { --book-line-spacing: 1.62; }
 .book-rich-text [data-book-spacing="3"] { --book-line-spacing: 1.72; }
-.book-rich-text [data-book-spacing="4"] { --book-line-spacing: 1.95; }
-.book-rich-text [data-book-spacing="5"] { --book-line-spacing: 2.2; }
-.book-rich-text [data-book-spacing][data-book-spacing],
-.book-rich-text [data-book-spacing] [data-book-size] { line-height: var(--book-line-spacing); }
+.book-rich-text [data-book-spacing="4"] { --book-line-spacing: 1.82; }
+.book-rich-text [data-book-spacing="5"] { --book-line-spacing: 1.92; }
+.book-rich-text :is(p, h1, h2, h3)[data-book-spacing] { line-height: var(--book-line-spacing); }
 .book-rich-text, .book-rich-text * { user-select: text; -webkit-user-select: text; }
 .book-rich-text h1, .book-rich-text h2, .book-rich-text h3 { font-family: Georgia,serif; line-height: 1.25; font-weight: 700; margin: .2rem 0 .75rem; break-after: avoid; }
 .book-rich-text h1 { font-size: 1.75rem; }.book-rich-text h2 { font-size: 1.4rem; }.book-rich-text h3 { font-size: 1.15rem; }
 .book-rich-text ul, .book-rich-text ol { padding-left: 1.5em; margin: .5rem 0 .7rem; }.book-rich-text ul { list-style: disc; }.book-rich-text ol { list-style: decimal; }
-.book-rich-text li > p { margin-bottom: .3rem; }.book-rich-text strong { font-weight: 700; }.book-rich-text em { font-style: italic; }.book-rich-text u { text-decoration: underline; text-underline-offset: 2px; }
+.book-rich-text strong { font-weight: 700; }.book-rich-text em { font-style: italic; }.book-rich-text u { text-decoration: underline; text-underline-offset: 2px; }
 .book-flow-columns { width: var(--book-text-width); height: var(--book-text-height); column-width: var(--book-text-width); column-gap: calc(var(--book-page-width) - var(--book-text-width)); column-fill: auto; overflow: visible; }
 .book-flow-columns p { orphans: 1; widows: 1; }.book-flow-columns li { break-inside: auto; }
 /* A reader window selects one already-flowed native column, not truncated text. */

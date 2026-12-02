@@ -14,6 +14,7 @@
     "test:equipment": "node --test scripts/test-equipment-effects.mjs",
     "test:item-creator": "node --test scripts/test-item-creator.mjs",
     "test:item-workbook": "node --test scripts/test-item-workbook.mjs",
+    "test:storage": "node --test scripts/test-storage-integrity.mjs",
     "test:catalog:browser": "node scripts/test-catalog-browser.mjs",
     "check:loot-workbook": "node scripts/check-loot-workbook.mjs",
     "test:books:browser": "node scripts/test-books-browser.mjs",

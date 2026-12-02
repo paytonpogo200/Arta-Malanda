@@ -115,7 +115,41 @@ try{
     await page.reload();await readerReady();assert.equal(await page.locator('.book-read-body strong').count(),1);
     await page.screenshot({path:path.join(output,'desktop.png'),fullPage:true});
   });
+  await check('Enter matches wrapping and a second Enter retains one blank line in the reader',async()=>{
+    await choose(1);await page.getByRole('button',{name:'Edit Book',exact:true}).click();
+    const editor=page.getByRole('textbox',{name:'Page 1 text',exact:true});await editor.click();
+    await editor.press('Control+a');
+    await editor.pressSequentially('The words in this paragraph should wrap naturally across the page without needing extra spaces or a manual line break.');
+    await page.getByLabel('Page 1 line spacing',{exact:true}).selectOption('2');
+    await editor.press('Control+End');
+    await editor.press('Enter');await editor.pressSequentially('New paragraph');
+    await editor.press('Enter');await editor.press('Enter');await editor.pressSequentially('After blank line');
+    const measure=node=>{
+      const blocks=[...node.querySelectorAll('p')];
+      const lineTops=block=>{
+        const range=document.createRange();range.selectNodeContents(block);
+        return [...range.getClientRects()].filter(rect=>rect.width>0).map(rect=>rect.top);
+      };
+      const wrapped=lineTops(blocks[0]);
+      const top=lineTops(blocks[1])[0],afterBlank=lineTops(blocks[3])[0];
+      return {wrapped:wrapped.length, natural:wrapped[1]-wrapped[0], enter:top-wrapped.at(-1), blank:(afterBlank-top)/2,
+        spacings:blocks.map(p=>p.dataset.bookSpacing),paragraphs:blocks.map(p=>p.textContent)};
+    };
+    const drafting=await editor.evaluate(measure);
+    assert(drafting.wrapped>=2);
+    assert.deepEqual(drafting.spacings,['2','2','2','2']);
+    assert.equal(drafting.paragraphs[2],'');
+    assert(Math.abs(drafting.natural-drafting.enter)<.15,JSON.stringify(drafting));
+    assert(Math.abs(drafting.natural-drafting.blank)<.15,JSON.stringify(drafting));
+    await page.getByRole('button',{name:'Save Book',exact:true}).click();await readerReady();
+    const reading=await page.locator('.book-read-body').first().evaluate(measure);
+    assert.deepEqual(reading.paragraphs,drafting.paragraphs);
+    assert.deepEqual(reading.spacings,drafting.spacings);
+    assert.equal(reading.wrapped,drafting.wrapped);
+    for(const key of ['natural','enter','blank'])assert(Math.abs(reading[key]-drafting[key])<.15,key);
+  });
   await check('lists follow standard Enter behavior and survive saving and reopening',async()=>{
+    await choose(0);
     await page.getByRole('button',{name:'Edit Book',exact:true}).click();await page.getByRole('button',{name:'Add Page',exact:true}).click();
     const section=page.locator('.book-editor-page').last();const editor=section.getByRole('textbox');await editor.click();await section.getByRole('button',{name:'Bullet list',exact:true}).click();await editor.pressSequentially('First entry');await editor.press('Enter');await editor.pressSequentially('Second entry');await editor.press('Enter');await editor.press('Enter');
     assert.equal(await editor.locator('ul li').count(),2);
@@ -191,7 +225,7 @@ try{
     }
     const spacing=page.getByLabel('Page 1 line spacing',{exact:true});
     assert.deepEqual(await spacing.locator('option').allTextContents(),['1','2','3','4','5']);
-    for(const [preset,ratio] of [[1,1.2],[2,1.45],[3,1.72],[4,1.95],[5,2.2]]){
+    for(const [preset,ratio] of [[1,1.52],[2,1.62],[3,1.72],[4,1.82],[5,1.92]]){
       await spacing.selectOption(String(preset));
       assert.equal(await size.inputValue(),'5');
       assert.equal(await editor.locator(`p[data-book-spacing="${preset}"]`).first().evaluate(el=>Math.round(parseFloat(getComputedStyle(el).lineHeight)*100)/100),Math.round(16*ratio*100)/100);
