@@ -860,6 +860,12 @@ h3,
   box-shadow: 0 0 8px rgba(118, 92, 52, .28);
 }
 
+.rarity-legendary,
+.rarity-ascendant {
+  position: relative;
+  isolation: isolate;
+}
+
 .rarity-legendary {
   border-color: #ffd166;
   background:
@@ -882,6 +888,8 @@ h3,
 
 .rarity-legendary::before,
 .rarity-ascendant::before {
+  border-radius: inherit;
+  z-index: -1;
   opacity: .34;
   background: var(--rarity-shine,
     linear-gradient(112deg, transparent 0%, rgba(255, 238, 177, .08) 24%, rgba(255, 224, 154, .58) 44%, rgba(255, 209, 102, .24) 56%, transparent 76%),

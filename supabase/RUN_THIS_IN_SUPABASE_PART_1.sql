@@ -7962,6 +7962,19 @@ begin
 end;
 $$;
 
+create or replace function public.battle_resource_value(p_current int, p_requested bigint, p_max int, p_statuses jsonb)
+returns int language sql immutable set search_path = public as $$
+  select case
+    when p_requested is null then p_current
+    when p_requested > p_current and exists (
+      select 1 from jsonb_array_elements(p_statuses) effect
+      where effect->>'key' in ('burning','bleeding') and coalesce((effect->>'duration')::int,0) > 0
+    ) then p_current
+    else greatest(0,least(p_requested,p_max))::int
+  end
+$$;
+revoke execute on function public.battle_resource_value(int,bigint,int,jsonb) from public,anon,authenticated;
+
 create or replace function public.update_combatant_state(
   p_session_token text,
   p_combatant_id uuid,
@@ -8041,20 +8054,10 @@ begin
   set
     x = v_x,
     y = v_y,
-    current_hp = case
-      when v_patch ? 'currentHp'
-        and (v_patch->>'currentHp')::int > current_hp
-        and exists (
-          select 1 from jsonb_array_elements(statuses) effect
-          where effect->>'key' in ('burning', 'bleeding') and coalesce((effect->>'duration')::int, 0) > 0
-        )
-        then current_hp
-      when v_patch ? 'currentHp' then greatest(0, least((v_patch->>'currentHp')::int,
-        public.character_battle_resource_max(v_combatant.character_id,'health')))
-      else current_hp
-    end,
-    current_mana = case when v_patch ? 'currentMana' then greatest(0, least((v_patch->>'currentMana')::int,
-      public.character_battle_resource_max(v_combatant.character_id,'mana'))) else current_mana end,
+    current_hp = case when v_patch ? 'currentHp' then public.battle_resource_value(current_hp,(v_patch->>'currentHp')::int,
+      public.character_battle_resource_max(v_combatant.character_id,'health'),statuses) else current_hp end,
+    current_mana = case when v_patch ? 'currentMana' then public.battle_resource_value(current_mana,(v_patch->>'currentMana')::int,
+      public.character_battle_resource_max(v_combatant.character_id,'mana'),'[]') else current_mana end,
     initiative = v_initiative
   where id = p_combatant_id
   returning * into v_combatant;

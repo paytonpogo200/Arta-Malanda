@@ -9,6 +9,8 @@ import { PartyTravelDialog } from '@/components/characters/PartyTravelDialog';
 import { PortraitDialog } from '@/components/characters/PortraitDialog';
 import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
 import { BattleRoom } from '@/components/battle/BattleRoom';
+import { InventorySlot } from '@/components/inventory/InventorySlot';
+import { normalizeInventoryItem } from '@/features/inventory/data';
 import type { MarketProduct } from '@/lib/types';
 export default function Workbench() {
   const [scene,setScene]=useState('books');
@@ -42,8 +44,11 @@ function PartyWorkbench() {
     <div data-test-avatar><CharacterAvatar character={hero} className="h-12 w-12" /></div>
     <button onClick={()=>setDialog('portrait')}>Change Profile Picture</button>
     <button onClick={()=>setDialog('travel')}>Party Travel</button>
-    <div className="rarity-legendary relative">Legendary fixture</div>
-    <div className="rarity-ascendant relative">Ascendant fixture</div>
+    <div className="grid max-w-xs grid-cols-2 gap-2">
+      {(['Legendary','Ascendant'] as const).map((rarity,index)=><InventorySlot key={rarity} slot={index}
+        item={normalizeInventoryItem({id:rarity,name:`${rarity} fixture`,rarity,type:'weapon',quantity:1})}
+        canEdit={false} canAdd={false} onOpen={()=>{}} onDropItem={()=>{}} />)}
+    </div>
     {dialog==='portrait' && <PortraitDialog character={hero} onSaved={setHero} onClose={()=>setDialog('')} />}
     {dialog==='travel' && <PartyTravelDialog characters={[hero,normalizeCharacter({id:'mage',name:'Mage',locationName:'Calostrynn'})]}
       cities={[normalizeCity({key:'velmora',name:'Velmora'})]} onClose={()=>setDialog('')} onTravel={async()=>{}} />}

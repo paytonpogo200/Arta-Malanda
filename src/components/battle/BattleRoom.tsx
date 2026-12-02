@@ -657,7 +657,7 @@ export function BattleRoom({ profile }: { profile: Profile }) {
               <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !room.battle.undoId}
                 title={room.battle.undoLabel ? `Undo ${room.battle.undoLabel}` : 'No action to undo'} aria-label="Undo last combat action"
                 onClick={() => { const undoId = room.battle?.undoId; if (undoId) void applyAdjustment({ mode: 'undo', undoId }); }}><Undo2 size={16} /></Button>
-              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !rosterTokens.some(entry => entry.character?.kind === 'player')}
+              <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !rosterTokens.length}
                 onClick={() => { setAdjustmentError(''); setAdjustmentDialog('mass'); }}><SlidersHorizontal className="mr-1 inline" size={13} /> Mass Adjustments</Button>
               <Button variant="secondary" className="px-3 py-2 text-xs" disabled={saving || !rosterTokens.length}
                 onClick={() => { setAdjustmentError(''); setAdjustmentDialog('reset'); }}><HeartPulse className="mr-1 inline" size={13} /> Reset Health &amp; Mana</Button>

@@ -11676,15 +11676,15 @@ begin
     raise exception 'Select participants and enter valid whole-number adjustments.';
   end if;
   perform public.begin_battle_undo(p_battle_id, case when p_mode = 'reset' then 'Reset Health & Mana' else 'Mass Adjustments' end);
+  perform 1 from public.combatants c where c.battle_id=p_battle_id and (p_mode='reset' or c.character_id=any(p_character_ids))
+    order by c.id for update;
   if p_mode <> 'reset' and exists (
     select 1 from unnest(p_character_ids) chosen(id)
     where not exists (
-      select 1 from public.combatants c join public.characters ch on ch.id=c.character_id
-      where c.battle_id=p_battle_id and c.character_id=chosen.id and ch.kind='player'
+      select 1 from public.combatants c
+      where c.battle_id=p_battle_id and c.character_id=chosen.id
     )
-  ) then raise exception 'A selected player character is no longer in this encounter.'; end if;
-  perform 1 from public.combatants c where c.battle_id=p_battle_id and (p_mode='reset' or c.character_id=any(p_character_ids))
-    order by c.id for update;
+  ) then raise exception 'A selected participant is no longer in this encounter.'; end if;
   with source as materialized (
     select distinct on (c.character_id) c.character_id,c.current_hp,c.current_mana,c.statuses,
       public.character_effective_stats(ch) as stats
@@ -11692,15 +11692,10 @@ begin
     where c.battle_id=p_battle_id and (p_mode='reset' or c.character_id=any(p_character_ids))
     order by c.character_id,c.created_at,c.id
   ), target as (
-    select character_id, case when p_mode='reset' then (stats->>'health')::int
-      when p_health is null then current_hp
-      when (case when p_mode='set' then p_health else current_hp::bigint+p_health end) > current_hp and exists (
-        select 1 from jsonb_array_elements(statuses) e
-        where e->>'key' in ('burning','bleeding') and (e->>'duration')::int > 0
-      ) then current_hp
-      else greatest(0,least((stats->>'health')::int,case when p_mode='set' then p_health else current_hp::bigint+p_health end))::int end as hp,
-      case when p_mode='reset' then (stats->>'mana')::int when p_mana is null then current_mana
-      else greatest(0,least((stats->>'mana')::int,case when p_mode='set' then p_mana else current_mana::bigint+p_mana end))::int end as mana
+    select character_id, case when p_mode='reset' then (stats->>'health')::int else public.battle_resource_value(
+      current_hp,case when p_mode='set' then p_health else current_hp::bigint+p_health end,(stats->>'health')::int,statuses) end as hp,
+      case when p_mode='reset' then (stats->>'mana')::int else public.battle_resource_value(
+      current_mana,case when p_mode='set' then p_mana else current_mana::bigint+p_mana end,(stats->>'mana')::int,'[]') end as mana
     from source
   ), updated as (
     update public.combatants c

@@ -376,6 +376,21 @@ try{
     const gold=await legendary.evaluate(animation),red=await ascendant.evaluate(animation);
     assert.deepEqual(red.slice(0,2),gold.slice(0,2));assert.equal(red[0],'legendary-shimmer');
     assert.notEqual(red[2],gold[2]);
+    const elapsed=node=>node.getAnimations({subtree:true}).find(motion=>motion.animationName==='legendary-shimmer')?.currentTime;
+    const start=await ascendant.evaluate(elapsed);
+    assert.equal(typeof start,'number');
+    await wait(async()=>(await ascendant.evaluate(elapsed))>start+200,'Ascendant shine advances on an inventory slot');
+    const frame=(node,millis)=>{
+      const shine=node.getAnimations({subtree:true}).find(motion=>motion.animationName==='legendary-shimmer');
+      shine.pause();shine.currentTime=millis;
+      return getComputedStyle(node,'::before').backgroundPosition;
+    };
+    const firstPosition=await ascendant.evaluate(frame,0);
+    const firstFrame=await ascendant.screenshot({path:path.join(output,'ascendant-shine-start.png')});
+    const peakPosition=await ascendant.evaluate(frame,4275);
+    const peakFrame=await ascendant.screenshot({path:path.join(output,'ascendant-shine-peak.png')});
+    assert.notEqual(firstPosition,peakPosition);
+    assert(!firstFrame.equals(peakFrame),'Ascendant shimmer must visibly change rendered pixels');
     await page.emulateMedia({reducedMotion:'reduce'});assert.equal((await ascendant.evaluate(animation))[0],'none');
     await page.emulateMedia({reducedMotion:'no-preference'});
     const image=await sharp({create:{width:16,height:24,channels:3,background:'#6c3820'}}).png().toBuffer();
@@ -420,7 +435,8 @@ try{
     await page.getByRole('button',{name:'Mass Adjustments'}).click();
     await dialog.getByRole('checkbox',{name:/Rylas/}).check();
     await dialog.getByRole('button',{name:'Next'}).click();
-    await dialog.getByRole('spinbutton',{name:'Health'}).fill('-6');
+    await dialog.getByRole('button',{name:'Decrease'}).click();
+    await dialog.getByRole('spinbutton',{name:'Health'}).fill('6');
     await dialog.getByText(/20 → 14 HP/).waitFor();
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.screenshot({path:path.join(output,'battle-adjustments-mobile.png'),fullPage:true});

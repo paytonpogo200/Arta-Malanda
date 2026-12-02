@@ -112,7 +112,12 @@ test('real SQL preserves portrait ownership, party travel atomicity, and initiat
     const ids = (state, character) => state.combatants.filter(entry => entry.characterId===character);
     const before = await room();
     await assert.rejects(adjust(player,'reset',null,null,null),/Dungeon Master/);
-    await assert.rejects(adjust(dm,'adjust',[rylas,goblin],5,3),/no longer in this encounter/);
+    await assert.rejects(adjust(dm,'adjust',[rylas,id('DM Tester')],5,3),/no longer in this encounter/);
+    const enemyOnly = await adjust(dm,'set',[goblin],2,100);
+    assert.equal(ids(enemyOnly,goblin)[0].currentHp,2);
+    assert.equal(ids(enemyOnly,goblin)[0].currentMana,40);
+    assert.deepEqual(ids(enemyOnly,rylas),ids(before,rylas));
+    assert.deepEqual((await undo(dm,enemyOnly.battle.undoId)).combatants,before.combatants);
     const edit = await adjust(dm,'adjust',[rylas,mage],8,5);
     assert.deepEqual(ids(edit,rylas).map(entry=>entry.currentHp),[8,8]);
     assert.equal(ids(edit,mage)[0].currentHp,10);
