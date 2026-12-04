@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -393,12 +394,19 @@ try{
     assert(!firstFrame.equals(peakFrame),'Ascendant shimmer must visibly change rendered pixels');
     await page.emulateMedia({reducedMotion:'reduce'});assert.equal((await ascendant.evaluate(animation))[0],'none');
     await page.emulateMedia({reducedMotion:'no-preference'});
-    const image=await sharp({create:{width:16,height:24,channels:3,background:'#6c3820'}}).png().toBuffer();
+    const width=1280,height=1024,channels=3;
+    const image=await sharp(randomBytes(width*height*channels),{raw:{width,height,channels}}).png().toBuffer();
+    assert(image.length>3*1024*1024,'portrait exceeds the original upload limit');
     await page.getByRole('button',{name:'Change Profile Picture'}).click();
     const dialog=page.getByRole('dialog');
     await dialog.locator('input[type=file]').setInputFiles({name:'portrait.png',mimeType:'image/png',buffer:image});
     await dialog.getByAltText('Portrait preview').waitFor();
-    await dialog.getByRole('button',{name:'Save portrait'}).click();
+    const [upload]=await Promise.all([
+      page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith('/portrait')),
+      dialog.getByRole('button',{name:'Save portrait'}).click()
+    ]);
+    // The real API still rejects files over 3 MB.
+    assert(upload.ok(),`oversized portrait was rejected: ${await upload.text()}`);
     const avatar=page.locator('[data-test-avatar] img');await avatar.waitFor();
     await wait(()=>avatar.evaluate(node=>node.complete&&node.naturalWidth===384),'returned optimized portrait');
     await page.getByRole('button',{name:'Change Profile Picture'}).click();

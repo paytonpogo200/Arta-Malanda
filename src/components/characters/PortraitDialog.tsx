@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
-import { PORTRAIT_IMAGE_TYPES, PORTRAIT_INPUT_BYTES } from '@/features/characters/portraitLimits';
+import { PORTRAIT_IMAGE_TYPES, PORTRAIT_SOURCE_BYTES, PORTRAIT_SOURCE_MEGABYTES } from '@/features/characters/portraitLimits';
+import { preparePortraitUpload } from '@/features/characters/portraitUpload';
 import type { Character } from '@/lib/types';
 import { CharacterAvatar } from './CharacterAvatar';
 
@@ -18,17 +19,19 @@ export function PortraitDialog({ character, onSaved, onClose }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(false);
+  const previewImage = useRef<HTMLImageElement>(null);
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   async function save(remove = false) {
-    if (pending.current || (!remove && (!file || !previewReady))) return;
+    const image = previewImage.current;
+    if (pending.current || (!remove && (!file || !previewReady || !image))) return;
     pending.current = true;
     setSaving(true);
     setError('');
     try {
       const form = new FormData();
-      if (file && !remove) form.set('image', file);
+      if (!remove && file && image) form.set('image', await preparePortraitUpload(file, image));
       const response = await fetch(`/api/characters/${character.id}/portrait`, remove
         ? { method: 'DELETE' } : { method: 'POST', body: form });
       const payload = await response.json();
@@ -54,7 +57,7 @@ export function PortraitDialog({ character, onSaved, onClose }: {
       <div className="grid justify-items-center gap-4">
         {file && preview ? (
           // eslint-disable-next-line @next/next/no-img-element -- Preview of a local file before it is uploaded.
-          <img key={preview} src={preview} alt="Portrait preview" className="h-36 w-36 rounded-full border border-[var(--brass)] object-cover"
+          <img key={preview} ref={previewImage} src={preview} alt="Portrait preview" className="h-36 w-36 rounded-full border border-[var(--brass)] object-cover"
             onLoad={() => setPreviewReady(true)} onError={() => { setPreviewReady(false); setError('This file could not be opened as an image.'); }} />
         ) : <CharacterAvatar character={character} className="h-36 w-36" />}
         <label className="grid w-full gap-2 text-sm font-bold">Portrait image
@@ -65,8 +68,8 @@ export function PortraitDialog({ character, onSaved, onClose }: {
             setPreviewReady(false);
             setFile(null);
             if (!picked) return;
-            if (picked.size > PORTRAIT_INPUT_BYTES || !PORTRAIT_IMAGE_TYPES.some(type => type === picked.type)) {
-              setError('Choose a JPEG, PNG, or WebP no larger than 3 MB.');
+            if (picked.size > PORTRAIT_SOURCE_BYTES || !PORTRAIT_IMAGE_TYPES.some(type => type === picked.type)) {
+              setError(`Choose a JPEG, PNG, or WebP no larger than ${PORTRAIT_SOURCE_MEGABYTES} MB.`);
               return;
             }
             setFile(picked);
