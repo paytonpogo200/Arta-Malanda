@@ -3485,6 +3485,27 @@ begin
 end;
 $$;
 
+create or replace function public.notify_item_gift_recipient(
+  p_giver public.profiles, p_sender public.characters, p_target public.characters, p_received text
+)
+returns void
+language plpgsql
+set search_path = public
+as $$
+begin
+  if p_target.owner_user_id is null or p_target.owner_user_id is not distinct from p_sender.owner_user_id then
+    return;
+  end if;
+  insert into public.campaign_notifications(recipient_user_id, title, body, notice_kind, source_type, location_name)
+  values (p_target.owner_user_id, 'Gift received',
+    case when p_giver.role = 'dm' then p_target.name || ' received ' || p_received || '.'
+      else p_sender.name || ' sent ' || p_received || ' to ' || p_target.name || '.' end,
+    'notice', 'gift', p_target.location_name);
+end;
+$$;
+revoke execute on function public.notify_item_gift_recipient(public.profiles,public.characters,public.characters,text)
+  from public,anon,authenticated;
+
 drop function if exists public.gift_inventory_item(text, uuid, uuid, numeric);
 
 create or replace function public.gift_inventory_item(
@@ -3542,24 +3563,8 @@ begin
   if v_source_item.is_storage then
     perform public.move_inventory_storage_tree_to_character(v_source_item.id, v_target_character.id);
 
-    if v_sender.owner_user_id is distinct from v_target_character.owner_user_id then
-      insert into public.campaign_notifications (
-        recipient_user_id,
-        title,
-        body,
-        notice_kind,
-        source_type,
-        location_name
-      )
-      values (
-        v_target_character.owner_user_id,
-        v_sender.name || ' gave storage to ' || v_target_character.name,
-        coalesce(v_source_item.display_name, v_source_item.item_name) || ' and its contents were transferred to ' || v_target_character.name || '.',
-        'notice',
-        'gift',
-        v_target_character.location_name
-      );
-    end if;
+    perform public.notify_item_gift_recipient(v_profile, v_sender, v_target_character,
+      coalesce(v_source_item.display_name, v_source_item.item_name) || ' and its contents');
 
     return public.get_character_inventory(p_session_token, v_sender.id);
   end if;
@@ -3589,24 +3594,8 @@ begin
       where id = v_source_item.id;
     end if;
 
-    if v_sender.owner_user_id is distinct from v_target_character.owner_user_id then
-      insert into public.campaign_notifications (
-        recipient_user_id,
-        title,
-        body,
-        notice_kind,
-        source_type,
-        location_name
-      )
-      values (
-        v_target_character.owner_user_id,
-        v_sender.name || ' gave an animal to ' || v_target_character.name,
-        coalesce(v_source_item.display_name, v_source_item.item_name) || ' was placed into ' || v_target_character.name || '''s active pet slot or stable.',
-        'notice',
-        'gift',
-        v_target_character.location_name
-      );
-    end if;
+    perform public.notify_item_gift_recipient(v_profile, v_sender, v_target_character,
+      coalesce(v_source_item.display_name, v_source_item.item_name));
 
     return public.get_character_inventory(p_session_token, v_sender.id);
   end if;
@@ -3700,24 +3689,8 @@ begin
     where id = v_source_item.id;
   end if;
 
-  if v_sender.owner_user_id is distinct from v_target_character.owner_user_id then
-    insert into public.campaign_notifications (
-      recipient_user_id,
-      title,
-      body,
-      notice_kind,
-      source_type,
-      location_name
-    )
-    values (
-      v_target_character.owner_user_id,
-      v_sender.name || ' gave something to ' || v_target_character.name,
-      public.format_item_quantity(v_quantity) || ' ' || coalesce(v_source_item.display_name, v_source_item.item_name) || ' was placed into ' || v_target_character.name || '''s inventory.',
-      'notice',
-      'gift',
-      v_target_character.location_name
-    );
-  end if;
+  perform public.notify_item_gift_recipient(v_profile, v_sender, v_target_character,
+    public.format_item_quantity(v_quantity) || ' ' || coalesce(v_source_item.display_name, v_source_item.item_name));
 
   return public.get_character_inventory(p_session_token, v_sender.id);
 end;
@@ -9378,11 +9351,7 @@ begin
     raise exception 'This persons inventory is closed from gifting efforts and grows tired of your pranks';
   end if;
   v_label := public.transfer_trade_inventory_item(v_source.id, v_sender.id, v_target.id, p_quantity);
-  if v_sender.owner_user_id is distinct from v_target.owner_user_id then
-    insert into public.campaign_notifications(recipient_user_id, title, body, notice_kind, source_type, location_name)
-    values (v_target.owner_user_id, v_sender.name || ' gave something to ' || v_target.name,
-      v_label || ' was transferred to ' || v_target.name || '.', 'notice', 'gift', v_target.location_name);
-  end if;
+  perform public.notify_item_gift_recipient(v_profile, v_sender, v_target, v_label);
   return public.get_character_inventory(p_session_token, v_sender.id);
 end;
 $$;

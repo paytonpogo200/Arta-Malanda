@@ -150,4 +150,37 @@ test('real SQL preserves portrait ownership, party travel atomicity, and initiat
     const later = await room();
     assert.deepEqual((await undo(dm,later.battle.undoId)).combatants,moved.combatants);
   });
+
+  await t.test('gift notices go only to recipients, and the one-time purge does not touch gifts or inventories', async () => {
+    const runner = readFileSync(new URL('../supabase/RUN_THIS_IN_SUPABASE_PART_2.sql', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    const hotfix = readFileSync(new URL('../supabase/FIX_ITEM_GIFTS_AND_CLEAR_NOTIFICATIONS_ONCE.sql', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    for (const name of ['notify_item_gift_recipient', 'gift_inventory_item']) {
+      const definition = [...runner.matchAll(new RegExp(`create or replace function public\\.${name}\\([\\s\\S]*?\\$\\$;`, 'g'))].at(-1)[0];
+      assert(hotfix.includes(definition), `The standalone SQL must match ${name} in Part 2`);
+    }
+    const grant = (name, slot) => scalar(`insert into public.inventory_items(character_id,item_name,item_type,rarity,slot_index,quantity)
+      values($1,$2,'misc','Common',$3,1) returning id value`, [rylas,name,slot]);
+    const gift = (actor, item, recipient) => rpc('select public.gift_inventory_item($1,$2,$3,1) value', [actor,item,recipient]);
+    const notices = () => query(`select p.username::text as owner,n.title,n.body
+      from public.campaign_notifications n left join public.profiles p on p.id=n.recipient_user_id
+      where n.source_type='gift' order by n.created_at,n.id`);
+    await gift(player, await grant('Travel Journal',0), ranger);
+    await gift(dm, await grant('Copper Keepsake',0), ranger);
+    await gift(dm, await grant('House Key',0), mage);
+    const sent = await notices();
+    assert.equal(sent.length,2);
+    assert(sent.every(notice=>notice.owner===outsider && notice.title==='Gift received'));
+    assert.match(sent.find(notice=>notice.body.includes('Travel Journal')).body,/Rylas sent/);
+    const quiet = sent.find(notice=>notice.body.includes('Copper Keepsake')).body;
+    assert.match(quiet,/Ranger received/);
+    assert.doesNotMatch(quiet,/Rylas|Dungeon Master|\bDM\b/);
+    await db.exec(`insert into public.campaign_notifications(title,read_at) values('Read notice',now()),('Unread notice',null)`);
+    const inventory = () => scalar('select jsonb_agg(to_jsonb(item) order by id) value from public.inventory_items item');
+    const before = await inventory();
+    await db.exec(hotfix);
+    assert.equal(await scalar('select count(*)::int value from public.campaign_notifications'),0);
+    assert.deepEqual(await inventory(),before);
+    await gift(dm, await grant('New Keepsake',0), ranger);
+    assert.equal((await notices()).length,1);
+  });
 });
