@@ -207,3 +207,129 @@ test('Equipment through the real catalog, inventory, character and battle RPCs',
   assert.deepEqual(await result('select jsonb_agg(to_jsonb(i) order by id) result from public.inventory_items i'), inventory);
   assert.deepEqual(await result("select jsonb_agg(to_jsonb(i) order by id) result from public.loot_items i"), loot);
 });
+
+test('Hearthstone grants once to a real home, and flat household stats follow ownership', async t => {
+  const db = new PGlite({ extensions: { citext, pgcrypto } });
+  t.after(() => db.close());
+  const rows = async (sql, args) => (await db.query(sql, args)).rows;
+  const result = async (sql, args) => (await rows(sql, args))[0]?.result;
+  const section = (part, name) => script(part).split(`-- ${name}_BEGIN`)[1].split(`-- ${name}_END`)[0];
+  const grant = section(2, 'HEARTHSTONE_INSTALL');
+  const rpc = async (sql, args) => {
+    await db.exec('set role anon');
+    try { return await result(sql, args); } finally { await db.exec('reset role'); }
+  };
+  await db.exec('create role anon; create role authenticated; create schema extensions; create extension pgcrypto with schema extensions; set check_function_bodies=off');
+  await db.exec(script(1));
+  await db.exec(script(2));
+  await db.exec('set check_function_bodies=on');
+  const owner = 'household-owner', outsider = 'household-other';
+  const characterRows = await rows(`
+    with accounts as (
+      insert into public.profiles(username,display_name,password_hash,role) values
+        ($1,'Owner',repeat('p',30),'player'), ($2,'Outsider',repeat('o',30),'player')
+      returning id,username
+    ), sessions as (
+      insert into public.app_sessions(profile_id,token_hash)
+      select id,encode(extensions.digest(username::text,'sha256'),'hex') from accounts
+    )
+    insert into public.characters(name,owner_user_id,inventory_slots,attributes,location_city_key,location_name)
+    select fixture.name, accounts.id,8,'{"strength":1,"intelligence":4}',nullif(fixture.city,'wild'),fixture.city
+    from accounts join (values ($1,'Rylas the Luminarch','calostrynn'), ($1,'Remote ally','wild'), ($2,'Other player','calostrynn'))
+      fixture(username,name,city) on fixture.username=accounts.username
+    order by fixture.name desc returning id,name,owner_user_id`, [owner, outsider]);
+  const find = name => characterRows.find(c => c.name === name);
+  const rylas = find('Rylas the Luminarch'), ally = find('Remote ally'), other = find('Other player');
+  const makeHome = (owner, name, capacity, main = false) => result(`
+    insert into public.storage_properties(owner_user_id,property_kind,city_key,property_name,capacity,is_main)
+    values($1,'house','calostrynn',$2,$3,$4) returning id result`, [owner, name, capacity, main]);
+  const home = await makeHome(rylas.owner_user_id, 'Rylas house', 1, true);
+  const otherHome = await makeHome(other.owner_user_id, 'Other house', 3);
+  const filler = await result(`insert into public.inventory_items(property_id,item_name,item_type,quantity,slot_index)
+    values($1,'Rope','tool',1,0) returning id result`, [home]);
+  const snapshot = () => result('select jsonb_agg(to_jsonb(i) order by id) result from public.inventory_items i');
+  const beforeFailure = await snapshot();
+  await assert.rejects(db.exec(grant), /no existing house or active Wagon Home with an open slot/);
+  assert.deepEqual(await snapshot(), beforeFailure);
+  assert.equal(await result(`select count(*)::int result from public.app_data_repairs where repair_key like 'hearthstone%rylas-grant%'`), 0);
+  const makeWagon = () => result(`insert into public.inventory_items(character_id,item_name,item_type,quantity,slot_index,is_storage,storage_active,storage_capacity)
+    values($1,'Wagon Home','storage',1,0,true,true,8) returning id result`, [rylas.id]);
+  await db.exec('begin');
+  try {
+    const wagon = await makeWagon();
+    await db.exec(grant);
+    const mobile = await rpc("select public.get_player_homes($1,$2,$3,'mobile',$4) result", [owner,rylas.owner_user_id,wagon,rylas.id]);
+    assert.equal(mobile.items.filter(entry => entry.name === 'Hearthstone of Might and Wisdom').length, 1);
+    assert.equal(mobile.items[0].parentItemId, wagon);
+  } finally {
+    await db.exec('rollback');
+  }
+  await db.query('update public.storage_properties set capacity=3 where id=$1', [home]);
+
+  await db.query(`insert into public.inventory_items(character_id,item_name,item_type,quantity,loadout_slot,slot_index,modifiers)
+    values($1,'Practice blade','weapon',1,'weapon',0,'{"strength":2,"effects":[{"stat":"intelligence","mode":"percent","value":50}]}')`, [rylas.id]);
+  const stats = id => result('select public.character_effective_stats(c) result from public.characters c where c.id=$1', [id]);
+  const pair = s => [s.strength, s.intelligence];
+  const expectStats = async expected => {
+    assert.deepEqual(await Promise.all([rylas, ally, other].map(async c => pair(await stats(c.id)))), expected);
+  };
+  await expectStats([[3, 6], [1, 4], [1, 4]]);
+  const before = await snapshot();
+  const beforeHomes = await rows('select * from public.storage_properties order by id');
+  const beforeBase = await rows('select id,attributes from public.characters order by id');
+  await db.exec(`begin; ${section(1, 'HOUSEHOLD_STATS')} ${grant} commit;`);
+  const stone = await result(`select public.catalog_record_to_json(c) result from public.item_catalog c
+    where c.item_key='hearthstone-of-might-and-wisdom'`);
+  assert.deepEqual([stone.name, stone.type, stone.rarity, stone.stackable], ['Hearthstone of Might and Wisdom','misc','Legendary',false]);
+  assert.match(stone.notes, /An ancient hearthstone/);
+  assert.match(stone.properties[0], /\+3 Strength and \+3 Intelligence/);
+  const items = await snapshot();
+  const placed = items.filter(i => i.item_catalog_id === stone.id);
+  assert.equal(placed.length, 1);
+  const [item] = placed;
+  assert.deepEqual([item.property_id, item.character_id, item.parent_item_id, item.quantity, item.slot_index], [home,null,null,1,1]);
+  assert.deepEqual(items.filter(i => i.id !== item.id), before);
+  assert.deepEqual(await rows('select * from public.storage_properties order by id'), beforeHomes);
+  assert.deepEqual(await rows('select id,attributes from public.characters order by id'), beforeBase);
+  assert.equal(await result('select count(*)::int result from public.loot_items where item_name=$1', [stone.name]), 0);
+  await expectStats([[6, 9], [4, 7], [1, 4]]);
+  assert.equal(await result("select public.character_battle_attribute($1,'intelligence') result", [ally.id]), 7);
+  const receiptSql = readFileSync(new URL('../docs/hearthstone-release.md', import.meta.url), 'utf8')
+    .split(/```sql\r?\n/)[1].split('```')[0];
+  const receipt = await rows(receiptSql);
+  assert.equal(receipt.length, 2);
+  assert(receipt.every(entry => Number(entry.copies) === 1 && entry.house === 'Rylas house'
+    && entry.household_strength === 3 && entry.household_intelligence === 3));
+  const ledger = await rpc('select public.get_character_ledger($1) result', [owner]);
+  assert.deepEqual(pair(ledger.characters.find(entry => entry.id === ally.id).effectiveStats), [4,7]);
+  const house = await rpc("select public.get_player_homes($1,$2,$3,'static',$4) result", [owner, rylas.owner_user_id, home, rylas.id]);
+  assert(house.items.some(entry => entry.id === item.id && entry.catalogItemId === stone.id));
+  assert(house.items.some(entry => entry.id === filler));
+  const inventory = await rpc('select public.get_character_inventory($1,$2) result', [owner, rylas.id]);
+  assert(!inventory.items.some(entry => entry.id === item.id));
+
+  await db.exec(grant);
+  assert.deepEqual(await snapshot(), items);
+  const duplicate = await result(`insert into public.inventory_items(property_id,item_catalog_id,item_name,item_type,rarity,quantity,slot_index)
+    values($1,$2,$3,'misc','Legendary',1,2) returning id result`, [home,stone.id,stone.name]);
+  await expectStats([[6, 9], [4, 7], [1, 4]]);
+  await db.query('delete from public.inventory_items where id=$1', [duplicate]);
+  await rpc('select public.move_home_item_to_inventory($1,$2,$3,$3) result', [owner,item.id,rylas.id]);
+  await expectStats([[3, 6], [1, 4], [1, 4]]);
+  await db.exec(grant);
+  await expectStats([[3, 6], [1, 4], [1, 4]]);
+
+  const wagon = await makeWagon();
+  await rpc("select public.move_inventory_item_to_home($1,$2,$3,$4,'mobile',null,null) result", [owner,item.id,rylas.id,wagon]);
+  await expectStats([[6, 9], [4, 7], [1, 4]]);
+  const mobile = await rpc("select public.get_player_homes($1,$2,$3,'mobile',$4) result", [owner,rylas.owner_user_id,wagon,rylas.id]);
+  assert(mobile.items.some(entry => entry.id === item.id));
+  await rpc('select public.move_home_item_to_inventory($1,$2,$3,$3) result', [owner,item.id,rylas.id]);
+  await rpc('select public.gift_inventory_item($1,$2,$3,1) result', [owner,item.id,other.id]);
+  await expectStats([[3, 6], [1, 4], [1, 4]]);
+  await rpc("select public.move_inventory_item_to_home($1,$2,$3,$4,'static',null,null) result", [outsider,item.id,other.id,otherHome]);
+  await expectStats([[3, 6], [1, 4], [4, 7]]);
+  assert.deepEqual(await rows('select id,attributes from public.characters order by id'), beforeBase);
+  assert.equal(await result("select has_function_privilege('anon','public.household_stat_bonuses(uuid)','execute') result"), false);
+  assert.equal(await result("select has_table_privilege('anon','public.household_item_effects','select') result"), false);
+});

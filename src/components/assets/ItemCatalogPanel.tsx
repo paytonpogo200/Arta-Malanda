@@ -12,6 +12,7 @@ import { Modal } from '@/components/ui/Modal';
 import { SelectField, TextField } from '@/components/ui/Field';
 import { matchesCatalogNameSearch } from '@/features/catalog/search';
 import { ITEM_TYPES } from '@/features/inventory/data';
+import { itemTypeLabel } from '@/features/inventory/itemDetails';
 import { itemDesignView, startItemDesign } from '@/features/catalog/itemDesign';
 import type { ClassTemplate, ItemCatalogEntry, Spell } from '@/lib/types';
 import { rarityClass, rarityOptions } from '@/lib/utils/rarity';
@@ -76,7 +77,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
     </div>
     <div className="mb-4 grid gap-2 grid-cols-2 lg:grid-cols-[2fr_repeat(4,1fr)_auto]">
       <label className="item-catalog-search relative min-w-0 col-span-2 lg:col-span-1"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" /><TextField aria-label="Search items" placeholder="Search items" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
-      <SelectField aria-label="Filter by type" value={type} onChange={event => { setType(event.target.value); setPage(0); }}><option value="">All types</option>{ITEM_TYPES.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
+      <SelectField aria-label="Filter by type" value={type} onChange={event => { setType(event.target.value); setPage(0); }}><option value="">All types</option>{ITEM_TYPES.map(entry => <option key={entry} value={entry}>{itemTypeLabel(entry)}</option>)}</SelectField>
       <SelectField aria-label="Filter by rarity" value={rarity} onChange={event => { setRarity(event.target.value); setPage(0); }}><option value="">All rarities</option>{rarityOptions.map(entry => <option key={entry}>{entry}</option>)}</SelectField>
       <SelectField aria-label="Catalog status" value={status} onChange={event => { setStatus(event.target.value); setPage(0); }}><option value="active">Active</option><option value="archived">Archived</option><option value="all">All statuses</option></SelectField>
       <SelectField aria-label="Sort items" value={sort} onChange={event => { setSort(event.target.value); setPage(0); }}><option value="name">Name A-Z</option><option value="rarity">Highest rarity</option><option value="type">Item type</option></SelectField>
@@ -86,7 +87,7 @@ export function ItemCatalogPanel({ items, classes, spells, onSaved }: { items: I
     {results.length ? <div className="divide-y divide-[var(--line)] border-y border-[var(--line)]">{results.slice(currentPage*PAGE_SIZE,(currentPage+1)*PAGE_SIZE).map(item =>
       <button type="button" key={item.id} className="flex w-full min-w-0 items-center gap-3 px-2 py-2 text-left hover:bg-white/5" onClick={() => { setError(''); setArchiveConfirm(false); setSelectedId(item.id); }}>
         <span className={`${rarityClass(item.rarity)} grid h-9 w-9 shrink-0 place-items-center rounded-md border text-[var(--paper)]`}><ItemIcon type={item.visualIcon ?? item.type} size={18} /></span>
-        <span className="min-w-0 flex-1 break-words"><strong className="block">{itemDisplayName(item)}</strong><span className="text-xs text-[var(--muted)]">{item.rarity} · {item.type}</span></span>
+        <span className="min-w-0 flex-1 break-words"><strong className="block">{itemDisplayName(item)}</strong><span className="text-xs text-[var(--muted)]">{item.rarity} · {itemTypeLabel(item.type)}</span></span>
         <span className="shrink-0 text-xs text-[var(--muted)]">{item.active?'Active':'Archived'}</span><ChevronRight className="shrink-0 text-[var(--brass)]" size={15}/>
       </button>
     )}</div> : <p className="py-5 text-sm text-[var(--muted)]">No items match these filters.</p>}

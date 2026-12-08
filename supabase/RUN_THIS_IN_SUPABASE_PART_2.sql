@@ -11737,4 +11737,118 @@ after update of inventory_slots on public.characters for each row
 when (new.inventory_slots > old.inventory_slots)
 execute function public.reconcile_additional_storage_after_move();
 
+-- HEARTHSTONE_INSTALL_BEGIN
+do $hearthstone$
+declare
+  v_name constant text := 'Hearthstone of Might and Wisdom';
+  v_grant_key constant text := 'hearthstone-of-might-and-wisdom-rylas-grant-v1';
+  v_catalog public.item_catalog%rowtype;
+  v_rylas public.characters%rowtype;
+  v_home public.storage_properties%rowtype;
+  v_wagon public.inventory_items%rowtype;
+  v_destination record;
+  v_slot integer;
+  v_copies integer;
+  v_instance uuid;
+begin
+  insert into public.item_catalog (item_key, item_name, item_type, rarity, category, is_stackable, properties, notes)
+  values (public.catalog_key_for_name(v_name), v_name, 'misc', 'Legendary', 'Other', false,
+    array['While stored in a house or active Wagon Home, grants +3 Strength and +3 Intelligence to every character on the owner''s account. Multiple copies do not stack.'],
+    'An ancient hearthstone infused with the strength of warriors and the wisdom of scholars. Its enchantment radiates throughout its owner''s household, empowering those under their command.')
+  on conflict (item_key) do nothing;
+  select * into strict v_catalog from public.item_catalog where item_key = public.catalog_key_for_name(v_name);
+
+  if not exists (select 1 from public.app_data_repairs where repair_key = 'hearthstone-catalog-definition-v1') then
+    if (v_catalog.item_name, v_catalog.item_type, v_catalog.rarity, v_catalog.is_stackable, v_catalog.is_active)
+      is distinct from (v_name, 'misc'::text, 'Legendary'::public.item_rarity, false, true) then
+      raise exception 'The Hearthstone catalog key is already in use by a different definition.';
+    end if;
+    insert into public.household_item_effects (item_catalog_id, stat, flat)
+    values (v_catalog.id, 'strength', 3), (v_catalog.id, 'intelligence', 3)
+    on conflict (item_catalog_id, stat) do nothing;
+    insert into public.app_data_repairs (repair_key) values ('hearthstone-catalog-definition-v1') on conflict do nothing;
+    perform public.touch_app_live_update('characters');
+    perform public.touch_app_live_update('battle');
+  end if;
+
+  if exists (select 1 from public.app_data_repairs where repair_key = v_grant_key) then return; end if;
+  select count(*) into v_copies from public.characters
+    where kind = 'player' and lower(trim(name)) in ('rylas', 'rylas the luminarch');
+  if v_copies = 0 then
+    raise notice 'Hearthstone installed; Rylas is not on this roster, so no item was granted.';
+    return;
+  end if;
+  if v_copies <> 1 then raise exception 'More than one player character matches Rylas; no Hearthstone was granted.'; end if;
+  select * into strict v_rylas from public.characters
+    where kind = 'player' and lower(trim(name)) in ('rylas', 'rylas the luminarch') for update;
+  if v_rylas.owner_user_id is null then raise exception 'Assign Rylas to his player account before granting this item.'; end if;
+
+  insert into public.app_data_repairs (repair_key) values (v_grant_key) on conflict do nothing;
+  if not found then return; end if;
+
+  if exists (
+    select 1 from public.inventory_items item
+    where (item.item_catalog_id = v_catalog.id or public.catalog_key_for_name(item.item_name) = v_catalog.item_key)
+      and public.inventory_item_owner_user_id(item) = v_rylas.owner_user_id
+  ) then raise exception 'This account already has a Hearthstone. No duplicate was granted.'; end if;
+  if (v_catalog.item_type, v_catalog.rarity, v_catalog.is_stackable, v_catalog.is_active)
+    is distinct from ('misc'::text, 'Legendary'::public.item_rarity, false, true) then
+    raise exception 'The Hearthstone definition changed; no item was granted.';
+  end if;
+
+  select candidate.* into v_destination
+  from (
+    select home.id, 'static' as source, home.is_main, home.display_order, home.created_at
+    from public.storage_properties home
+    where home.owner_user_id = v_rylas.owner_user_id and home.property_kind = 'house'
+      and home.capacity > 0 and public.first_free_property_slot(home.id) is not null
+    union all
+    select wagon.id, 'mobile', wagon.storage_is_main, wagon.storage_display_order, wagon.created_at
+    from public.inventory_items wagon
+    where (wagon.character_id = v_rylas.id or (wagon.property_id is not null
+        and public.inventory_item_owner_user_id(wagon) = v_rylas.owner_user_id))
+      and wagon.is_storage and wagon.parent_item_id is null and wagon.loadout_slot is null
+      and not wagon.storage_recovery and (wagon.character_id is null or wagon.storage_active)
+      and public.portable_property_kind(wagon.item_name, wagon.item_type) = 'house'
+      and public.first_free_container_slot(wagon.id) is not null
+  ) candidate
+  order by candidate.is_main desc, candidate.display_order, candidate.created_at, candidate.id
+  limit 1;
+  if v_destination.id is null then
+    raise exception 'Rylas has no existing house or active Wagon Home with an open slot. No item was granted.';
+  end if;
+
+  if v_destination.source = 'static' then
+    select * into strict v_home from public.storage_properties
+      where id = v_destination.id and owner_user_id = v_rylas.owner_user_id and property_kind = 'house'
+        and capacity > 0 for update;
+    v_slot := public.first_free_property_slot(v_home.id);
+  else
+    select * into strict v_wagon from public.inventory_items wagon
+      where wagon.id = v_destination.id and wagon.is_storage and wagon.parent_item_id is null
+        and wagon.loadout_slot is null and not wagon.storage_recovery
+        and ((wagon.character_id = v_rylas.id and wagon.storage_active)
+          or (wagon.property_id is not null and public.inventory_item_owner_user_id(wagon) = v_rylas.owner_user_id))
+        and public.portable_property_kind(wagon.item_name, wagon.item_type) = 'house' for update;
+    v_slot := public.first_free_container_slot(v_wagon.id);
+  end if;
+  if v_slot is null then raise exception 'Rylas''s selected house no longer has an open slot. No item was granted.'; end if;
+
+  insert into public.inventory_items
+    (character_id, property_id, parent_item_id, slot_index, item_catalog_id, item_name, item_type, rarity, quantity)
+  values
+    (v_wagon.character_id, coalesce(v_home.id, v_wagon.property_id), v_wagon.id, v_slot,
+     v_catalog.id, v_catalog.item_name, v_catalog.item_type, v_catalog.rarity, 1)
+  returning id into v_instance;
+
+  if (select count(*) from public.household_stat_bonuses(v_rylas.owner_user_id) bonus
+      where bonus.flat = 3 and bonus.stat in ('strength', 'intelligence')) < 2 then
+    raise exception 'Hearthstone placement did not activate both household effects. No item was granted.';
+  end if;
+  raise notice 'Granted Hearthstone % to % in % % (slot %).', v_instance, v_rylas.name,
+    v_destination.source, v_destination.id, v_slot + 1;
+end
+$hearthstone$;
+-- HEARTHSTONE_INSTALL_END
+
 commit;

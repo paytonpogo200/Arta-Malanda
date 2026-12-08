@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
-import { isPeacefulRestorationBook, itemHasEnhancementVisual, peacefulRestorationForm, spellBookVisualClass, spellForEnchantment } from '@/features/inventory/itemDetails';
+import { isPeacefulRestorationBook, itemHasEnhancementVisual, itemTypeLabel, peacefulRestorationForm, spellBookVisualClass, spellForEnchantment } from '@/features/inventory/itemDetails';
 import { rarityClass } from '@/lib/utils/rarity';
 import { potionEffectText } from '@/lib/utils/potions';
 import { spellManaText } from '@/lib/utils/spells';
@@ -43,7 +43,7 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
       <span className="ascendant-accent grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-black/25 text-[var(--brass)]"><ItemIcon type={item.visualIcon ?? item.type} size={22} /></span>
       <div className="min-w-0 flex-1">
          <p className="item-rarity-name text-lg font-black leading-5">{itemDisplayName(item)}</p>
-         <p className="item-rarity-label mt-1 text-xs font-black uppercase tracking-wider text-[var(--muted)]">{item.type} · {item.rarity} · Quantity {item.quantity}</p>
+         <p className="item-rarity-label mt-1 text-xs font-black uppercase tracking-wider text-[var(--muted)]">{itemTypeLabel(item.type)} · {item.rarity} · Quantity {item.quantity}</p>
         {isPeacefulRestorationBook(item) && (
           <div className="mt-3 grid gap-3">
             <p className={`rounded-xl border border-black/25 bg-black/20 p-3 text-xs font-black uppercase tracking-wider ${peacefulRestorationForm(item) === 1 ? 'text-[#78d878]' : 'text-[#56e2c2]'}`}>

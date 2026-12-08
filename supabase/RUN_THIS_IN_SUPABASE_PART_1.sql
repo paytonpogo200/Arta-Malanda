@@ -2393,6 +2393,49 @@ returns text language sql immutable set search_path = public, pg_temp as $$
     else p_key end
 $$;
 
+-- HOUSEHOLD_STATS_BEGIN
+create table if not exists public.household_item_effects (
+  item_catalog_id uuid not null references public.item_catalog(id) on delete cascade,
+  stat text not null check (stat in ('strength', 'intelligence')),
+  flat integer not null check (flat between -10000 and 10000 and flat <> 0),
+  primary key (item_catalog_id, stat)
+);
+alter table public.household_item_effects enable row level security;
+revoke all on public.household_item_effects from public, anon, authenticated;
+
+create or replace function public.household_stat_bonuses(p_owner_user_id uuid)
+returns table(stat text, flat integer)
+language plpgsql stable set search_path = public, pg_temp as $$
+begin
+  -- Part 2 installs canonical property storage before seeding any household effects.
+  if p_owner_user_id is null or not exists (select 1 from public.household_item_effects) then return; end if;
+
+  return query
+  with active_definitions as (
+    select definition.item_catalog_id
+    from (select distinct effect.item_catalog_id from public.household_item_effects effect) definition
+    where exists (
+      select 1
+      from public.inventory_items item
+      left join public.storage_properties fixed on fixed.id = item.property_id
+      left join public.characters carrier on carrier.id = item.character_id
+      left join public.inventory_items mobile on mobile.id = public.inventory_portable_property_root(item.parent_item_id)
+      where item.item_catalog_id = definition.item_catalog_id
+        and item.loadout_slot is null
+        and coalesce(fixed.owner_user_id, carrier.owner_user_id) = p_owner_user_id
+        and case when mobile.id is null then fixed.property_kind = 'house'
+          else public.portable_property_kind(mobile.item_name, mobile.item_type) = 'house'
+            and mobile.is_storage and mobile.parent_item_id is null and mobile.loadout_slot is null
+            and not mobile.storage_recovery and (mobile.character_id is null or mobile.storage_active)
+        end
+    )
+  )
+  select effect.stat, effect.flat
+  from active_definitions active join public.household_item_effects effect using (item_catalog_id);
+end
+$$;
+revoke execute on function public.household_stat_bonuses(uuid) from public, anon, authenticated;
+
 create or replace function public.compute_equipment_stats(p_character public.characters, p_equipped public.inventory_items[])
 returns jsonb language sql stable set search_path = public, pg_temp as $$
   with equipped as (
@@ -2423,6 +2466,9 @@ returns jsonb language sql stable set search_path = public, pg_temp as $$
     from equipped i cross join lateral jsonb_array_elements(public.inventory_equipment_effects(i)) e
     where (i.loadout_slot in ('weapon','armor','shield') or i.loadout_slot like 'accessory-%')
       and (not e.value ? 'classKey' or e.value->>'classKey'=p_character.class_key)
+    union all
+    select household.stat, household.flat, 0::numeric
+    from public.household_stat_bonuses(p_character.owner_user_id) household
   ), totals as (
     select stat, sum(flat) as flat, sum(pct) as pct from terms group by stat
   ), resolved as (
@@ -2436,6 +2482,7 @@ returns jsonb language sql stable set search_path = public, pg_temp as $$
   select jsonb_object_agg(stat, least(2147483647,greatest(case when stat in ('health','mana') then 0 else -2147483648 end,value)))
   from resolved
 $$;
+-- HOUSEHOLD_STATS_END
 
 create or replace function public.character_effective_stats(p_character public.characters)
 returns jsonb language sql stable set search_path = public, pg_temp as $$

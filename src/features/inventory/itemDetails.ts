@@ -1,6 +1,10 @@
 import { ATTRIBUTE_LABELS, type InventoryItem, type ItemType, type LoadoutModifierKey, type LoadoutModifiers, type Spell } from '@/lib/types';
 import { signed } from '@/lib/utils/format';
 
+export function itemTypeLabel(type: ItemType): string {
+  return type === 'misc' ? 'Other' : type;
+}
+
 export const EDITABLE_MODIFIER_FIELDS: Array<{ key: LoadoutModifierKey; label: string }> = [
   { key: 'strength', label: ATTRIBUTE_LABELS.strength },
   { key: 'accuracy', label: ATTRIBUTE_LABELS.accuracy },

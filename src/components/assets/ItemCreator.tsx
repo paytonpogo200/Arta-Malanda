@@ -17,6 +17,7 @@ import { resolveBook, pagesFromBookContent } from '@/features/books/content';
 import { changeDesignType, eligibleDesignSlots, enhancementType, enchantmentType, halfUnitsAllowed, incompatibleDesignFields, itemDesignPayload,
   itemDesignView, stackChoiceAllowed, startItemDesign, type ItemDesign, type ItemDestination, type Persistence } from '@/features/catalog/itemDesign';
 import { ITEM_TYPES } from '@/features/inventory/data';
+import { itemTypeLabel } from '@/features/inventory/itemDetails';
 import { rarityOptions } from '@/lib/utils/rarity';
 import type { Character, ClassTemplate, InventoryItem, ItemCatalogEntry, ItemRarity, ItemType, Spell } from '@/lib/types';
 
@@ -196,7 +197,7 @@ export function ItemCreator({
             <div className="grid grid-cols-2 gap-2">
               <label>Type<SelectField aria-label="Type" value={draft.type} onChange={event => changeType(event.target.value as ItemType)}>
                 {ITEM_TYPES.filter(type => (type!=='currency' || source?.type==='currency')
-                  && (!propertyKind || (propertyKind==='stable' ? type==='pet' : type!=='pet'))).map(type => <option key={type}>{type}</option>)}
+                  && (!propertyKind || (propertyKind==='stable' ? type==='pet' : type!=='pet'))).map(type => <option key={type} value={type}>{itemTypeLabel(type)}</option>)}
               </SelectField></label>
               <label>Rarity<SelectField aria-label="Rarity" value={draft.rarity} onChange={event => changeType(draft.type,event.target.value as ItemRarity)}>
                 {rarityOptions.map(rarity => <option key={rarity}>{rarity}</option>)}
@@ -244,7 +245,7 @@ export function ItemCreator({
           {step==='effects' && <ItemDesignEffects draft={draft} onChange={update} classes={classes} spells={spells} instance={instance} />}
           {step==='appearance' && <>
             <label>Icon<SelectField aria-label="Icon" value={draft.visualIcon ?? ''} onChange={event => update({visualIcon:(event.target.value || undefined) as ItemType | undefined})}>
-              <option value="">By item type</option>{ITEM_TYPES.map(type => <option key={type}>{type}</option>)}
+              <option value="">By item type</option>{ITEM_TYPES.map(type => <option key={type} value={type}>{itemTypeLabel(type)}</option>)}
             </SelectField></label>
             {draft.type==='book' && !permanent && !instance && <BookEditor value={resolveBook(draft.bookData,pagesFromBookContent(draft.notes))} onChange={bookData => update({bookData})} />}
           </>}
