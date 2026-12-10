@@ -70,7 +70,7 @@ No content migration, schema change, dependency addition, or new SQL is needed f
 - `src/components/books/BookEditor.tsx`: focused rich-text controls, authored pages, recovery, cover picker.
 - `src/components/books/BookReader.tsx`: shared covers, paper spreads, blank leaves, page navigation.
 - `src/components/cities/CitiesPanel.tsx`: library creation/editing/publishing, reader, cover-colored shelf cards.
-- `src/components/inventory/ItemEditorFields.tsx` and `InventoryPanel.tsx`: shared book editing/inspection and inline save errors.
+- `src/components/assets/ItemCreator.tsx` and `InventoryPanel.tsx`: shared book editing/inspection and inline save errors.
 - `src/components/houses/HousePanel.tsx`: house/Wagon Home book reading and editing.
 - Inventory creation routes under `src/app/api/characters/[id]/inventory`, `src/app/api/houses/[ownerId]/items`, and `src/app/api/houses/mobile-items/[id]`: atomic structured-book creation.
 - Library/inventory/property update routes: book-version-aware save entry points; `src/lib/books/database.ts` supplies the missing-update error message.

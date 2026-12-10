@@ -77,16 +77,8 @@ export function modifierToneClass(value: number) {
   return 'text-[var(--paper)]';
 }
 
-export function isMythrilItem(item: ItemDetailLike) {
+function isMythrilItem(item: ItemDetailLike) {
   return `${item.material ?? ''} ${item.name}`.toLowerCase().includes('mythril');
-}
-
-export function canManuallyEnhance(item: ItemDetailLike) {
-  return isMythrilItem(item) && (item.type === 'weapon' || item.type === 'shield' || item.type === 'armor');
-}
-
-export function canManuallyEnchant(item: ItemDetailLike) {
-  return isMythrilItem(item) && item.type === 'weapon';
 }
 
 export function canApplyRune(item: ItemDetailLike) {

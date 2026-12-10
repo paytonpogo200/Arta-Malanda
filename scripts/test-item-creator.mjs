@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {PGlite} from '@electric-sql/pglite';
@@ -10,6 +11,141 @@ const player='wizard-test-player-token';
 const recipient='wizard-test-recipient-token';
 const design = (name,type,extra={}) => ({
   name,type,rarity:'Common',persistence:'one-off',stackable:false,quantityStep:1,notes:'',defaultModifiers:{},...extra
+});
+
+test('Copy-on-write, preset repairs, and the DM workbench use canonical rows', async t => {
+  const db=new PGlite({extensions:{citext,pgcrypto}});
+  t.after(() => db.close());
+  const rows=async(sql,args=[]) => (await db.query(sql,args)).rows;
+  const first=async(sql,args=[]) => (await rows(sql,args))[0];
+  const scalar=async(sql,args=[]) => (await first(sql,args))?.result;
+  const rpc=async(sql,args,tkn=dm) => {
+    await db.exec('set role anon');
+    try { return await scalar(sql,[tkn,...args]); } finally { await db.exec('reset role'); }
+  };
+  const install=async () => {
+    for(const part of [1,2]) await db.exec(readFileSync(new URL(`../supabase/RUN_THIS_IN_SUPABASE_PART_${part}.sql`,import.meta.url),'utf8'));
+  };
+  await db.exec('create role anon;create role authenticated;create schema extensions;create extension pgcrypto with schema extensions;set check_function_bodies=off');
+  await install();
+  await db.exec('set check_function_bodies=on');
+  const actors=await rows(`with actors as (
+    insert into public.profiles(username,display_name,password_hash,role) values
+      ('plotdm','Plot DM',repeat('d',30),'dm'),('plotplayer','Plot Player',repeat('p',30),'player')
+    returning id,role
+  ) insert into public.app_sessions(profile_id,token_hash)
+    select id,encode(extensions.digest(case when role='dm' then $1::text else $2::text end,'sha256'),'hex') from actors
+    returning profile_id`,[dm,player]);
+  const owner=await scalar("select id result from public.profiles where username='plotplayer'");
+  assert.equal(actors.length,2);
+  const char=await scalar(`insert into public.characters(name,owner_user_id,inventory_slots,attributes,magic_resist,location_city_key,location_name)
+    values('Player Character',$1,10,'{"vitality":4,"intelligence":2,"strength":1}',2,'calostrynn','Calostrynn') returning id result`,[owner]);
+  const full=await scalar("insert into public.characters(name,owner_user_id,inventory_slots) values('Full character',$1,0) returning id result",[owner]);
+  const definition=key=>scalar('select to_jsonb(c) result from public.item_catalog c where item_key=$1',[key]);
+  const item=id=>scalar('select public.inventory_item_record_to_json(i) result from public.inventory_items i where id=$1',[id]);
+  const raw=id=>scalar('select to_jsonb(i) result from public.inventory_items i where id=$1',[id]);
+  const add=(id,quantity,slot)=>rpc("select public.add_character_inventory_item($1,$2,null,$3,'','','',$4,p_catalog_item_id=>$5) result",[char,slot,quantity,id]);
+  const save=(draft,dest,id=null)=>rpc('select public.save_guided_item($1,$2,$3,null,null,$4) result',[draft,dest,id]);
+  const editDraft=(entry,partial={})=>design(entry.name,entry.type,{
+    rarity:entry.rarity,notes:entry.itemDescription,material:entry.material,stackable:entry.stackable,
+    quantityStep:entry.quantityStep,properties:entry.properties,category:entry.category,visualIcon:entry.visualIcon,
+    defaultModifiers:{...entry.modifiers,effects:entry.effects,abilities:entry.abilities,legendaryWeapon:false},...partial
+  });
+  const stats=()=>scalar('select public.character_effective_stats(c) result from public.characters c where id=$1',[char]);
+  const manage=(id,action,details,token)=>rpc('select public.manage_dm_inventory($1,$2,$3,$4) result',[id,action,details],token);
+  const dmView=id=>rpc('select public.get_dm_inventories($1,$2) result',[id]);
+  const admin=await scalar("select id result from public.profiles where username='plotdm'");
+
+  const shield=await definition('dragonscale-shield');
+  assert.deepEqual(shield.default_modifiers,{vitality:2,magic_resist:3});
+  const firstShield=await add(shield.id,1,0), secondShield=await add(shield.id,1,1);
+  const baseline=await stats();
+  await rpc("select public.update_inventory_item_state($1,$2,'{\"loadoutSlot\":\"shield\"}') result",[firstShield.id],player);
+  assert.equal((await stats()).vitality,baseline.vitality+2);
+  assert.equal((await stats()).magic_resist,baseline.magic_resist+3);
+  await rpc("select public.update_inventory_item_state($1,$2,'{\"loadoutSlot\":null}') result",[firstShield.id],player);
+  assert.deepEqual(await stats(),baseline);
+  assert.deepEqual((await definition('steel-shield')).default_modifiers,{vitality:1});
+  assert.deepEqual((await definition('vaylium-shield')).default_modifiers,{vitality:1,intelligence:1});
+  assert.deepEqual((await definition('dragonscale-armor')).default_modifiers,{vitality:2,magic_resist:5});
+  const beforeNoOp=await raw(firstShield.id);
+  const noop=await save(editDraft(firstShield),{characterId:char,editQuantity:1},firstShield.id);
+  assert.equal(noop.item.catalogItemId,shield.id);
+  assert.deepEqual(await raw(firstShield.id),beforeNoOp);
+  const customized=await save(editDraft(firstShield,{notes:'An inherited crest.'}),{characterId:char,editQuantity:1},firstShield.id);
+  assert.equal(customized.item.id,firstShield.id);
+  assert.equal(customized.item.slotIndex,beforeNoOp.slot_index);
+  assert.equal(customized.item.characterId,char);
+  assert.equal(customized.item.catalogItemId,null);
+  assert.deepEqual(customized.item.modifiers,{vitality:2,magic_resist:3});
+  assert.deepEqual(await definition('dragonscale-shield'),shield);
+  assert.equal((await item(secondShield.id)).catalogItemId,shield.id);
+  const editedRow=await raw(firstShield.id);
+  await rows("update public.item_catalog set default_modifiers='{\"accuracy\":4}' where id=$1",[shield.id]);
+  await rows("delete from public.app_data_repairs where repair_key='verified-preset-equipment-inherent-v1'");
+  await install();
+  assert.deepEqual((await item(secondShield.id)).modifiers,{vitality:2,magic_resist:3,accuracy:4});
+  assert.deepEqual(await raw(firstShield.id),editedRow);
+
+  const rope=await definition('rope');
+  const ropeStack=await add(rope.id,4,3);
+  await assert.rejects(save(editDraft(ropeStack,{notes:'Private note'}),{characterId:char},ropeStack.id),/how many/i);
+  const ropeEdit=await save(editDraft(ropeStack,{notes:'Private note'}),{characterId:char,editQuantity:1},ropeStack.id);
+  assert.notEqual(ropeEdit.item.id,ropeStack.id);
+  assert.equal(ropeEdit.item.quantity,1);
+  assert.equal(ropeEdit.item.catalogItemId,null);
+  assert.equal((await item(ropeStack.id)).quantity,3);
+  assert.equal((await item(ropeStack.id)).catalogItemId,rope.id);
+
+  const prepared=(await manage(null,'save',{name:'Session Rewards',capacity:4})).selectedId;
+  const stock=(await manage(null,'save',{name:'Merchant Stock',capacity:2})).selectedId;
+  assert.equal((await dmView(prepared)).inventories.length,2);
+  const renamed=await manage(stock,'save',{name:'Royal Armory',capacity:3});
+  assert.deepEqual(renamed.inventories.find(entry=>entry.id===stock),{id:stock,name:'Royal Armory',capacity:3});
+  await assert.rejects(rpc('select public.get_dm_inventories($1,$2) result',[prepared],player),/Dungeon Master/i);
+  await assert.rejects(manage(prepared,'save',{name:'No access',capacity:5},player),/Dungeon Master/i);
+  const visibleHomes=await rpc("select public.get_player_homes($1,$2,null,null,null) result",[admin]);
+  assert.equal(visibleHomes.homes.length,0);
+  const box=await manage(prepared,'catalog',{catalogItemId:rope.id,slotIndex:2,quantity:5});
+  const stored=box.items[0];
+  assert.equal(stored.catalogItemId,rope.id);
+  await assert.rejects(manage(prepared,'save',{name:'Too small',capacity:2}),/slots that would be removed/);
+  await assert.rejects(rpc('select public.drop_house_inventory_item_quantity($1,$2,null,1) result',[stored.id],player),/owning Dungeon Master/);
+  await manage(prepared,'move',{itemId:stored.id,slotIndex:0});
+  assert.equal((await item(stored.id)).slotIndex,0);
+  const giftAttempt={itemId:stored.id,characterId:full,quantity:1,requestId:randomUUID()};
+  await assert.rejects(manage(prepared,'gift',giftAttempt),/inventory is full/);
+  assert.equal((await item(stored.id)).quantity,5);
+  assert.equal(Number(await scalar('select count(*) result from public.dm_inventory_gift_receipts')),0);
+  const gift={...giftAttempt,characterId:char,quantity:2,requestId:randomUUID()};
+  await manage(prepared,'gift',gift);
+  await manage(prepared,'gift',gift);
+  await assert.rejects(manage(prepared,'gift',{...gift,quantity:1}),/confirmation was already used/);
+  assert.equal((await item(stored.id)).quantity,3);
+  assert.equal((await item(ropeStack.id)).quantity,5);
+  assert.equal(Number(await scalar("select count(*) result from public.campaign_notifications where source_type='gift' and recipient_user_id=$1",[owner])),1);
+
+  const unique=await save(design('Workshop Relic','weapon',{rarity:'Legendary',material:'Mythril',
+    defaultModifiers:{legendaryWeapon:true,grantDefaults:{enhancements:['strength']}}}),{dmInventoryId:stock,slotIndex:1,quantity:1});
+  assert.equal(unique.item.enhancementCount,1);
+  assert.equal(unique.item.independent,true);
+  await manage(stock,'gift',{ itemId:unique.item.id,characterId:char,quantity:1,requestId:randomUUID() });
+  const delivered=await item(unique.item.id);
+  assert.deepEqual([delivered.characterId,delivered.enhancementCount,delivered.modifiers.strength,delivered.legendaryWeapon],[char,1,1,true]);
+  assert.equal((await dmView(stock)).items.length,0);
+  const animal=(await manage(stock,'catalog',{catalogItemId:(await definition('dog')).id,slotIndex:0,quantity:1})).items[0];
+  const board={itemId:animal.id,characterId:char,quantity:1,requestId:randomUUID()};
+  await assert.rejects(manage(stock,'gift',board),/no local stable/i);
+  assert.equal((await item(animal.id)).propertyId,stock);
+  const stable=await scalar(`insert into public.storage_properties(owner_user_id,property_kind,property_name,city_key,capacity)
+    values($1,'stable','Player Stable','calostrynn',2) returning id result`,[owner]);
+  await manage(stock,'gift',board);
+  assert.deepEqual([(await item(animal.id)).propertyId,(await item(animal.id)).catalogItemId],[stable,animal.catalogItemId]);
+  const remainingBefore=await raw(stored.id);
+  await install();
+  assert.deepEqual(await raw(stored.id),remainingBefore);
+  await manage(prepared,'remove',{itemId:stored.id});
+  assert.equal((await dmView(prepared)).items.length,0);
 });
 
 test('Creator and read-only preview share the real catalog, grants and equipment engine', async t => {

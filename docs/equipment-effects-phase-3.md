@@ -30,7 +30,7 @@ The DM-only catalog writer and inventory writes validate the effect schema and c
 | `supabase/RUN_THIS_IN_SUPABASE_PART_1.sql` | Modifier parsing, compatibility, effective stats, battle and alchemy consumers. |
 | `supabase/RUN_THIS_IN_SUPABASE_PART_2.sql` | Catalog validation, modifier serialization, inventory replacement, resource reconciliation, spells and live updates. |
 | `src/components/inventory/EquipmentEffects.tsx` | Shared DM editor and inspection groups. |
-| `src/components/inventory/ItemEditorFields.tsx`, `src/components/assets/ItemCatalogPanel.tsx` | Custom items and catalog editing. |
+| `src/components/assets/ItemCreator.tsx`, `src/components/assets/ItemCatalogPanel.tsx` | Custom items and catalog editing. |
 | `src/features/inventory/equipmentEffects.ts`, `src/features/characters/stats.ts` | Structured payload adapters and UI reads, without a second calculator. |
 | `src/app/globals.css` | Shared Ascendant treatment: deep ruby into charcoal, muted metallic highlights and readable warm text. Legendary and Mythical styles are unchanged. |
 | `scripts/test-equipment-effects.mjs`, `scripts/test-catalog-browser.mjs` | Isolated SQL tests and desktop/mobile editor checks. |

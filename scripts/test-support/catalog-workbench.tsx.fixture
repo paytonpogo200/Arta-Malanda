@@ -2,18 +2,25 @@
 
 import { useState } from 'react';
 import { UpdateAssetsPanel } from '@/components/assets/UpdateAssetsPanel';
+import { DashboardShell, type DashboardTabId } from '@/components/app-shell/DashboardShell';
 import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
 import { normalizeUpdateAssetsPayload } from '@/features/assets/data';
 import { rarityClass } from '@/lib/utils/rarity';
-import type { ItemCatalogEntry } from '@/lib/types';
+import type { ItemCatalogEntry, Profile } from '@/lib/types';
 
 export default function CatalogWorkbench() {
   const [item,setItem] = useState<ItemCatalogEntry | null>(null);
+  const [profile,setProfile] = useState<Profile | null>(null);
+  const [tab,setTab] = useState<DashboardTabId>('characters');
   async function inspect() {
     const assets = normalizeUpdateAssetsPayload(await fetch('/api/assets', { cache: 'no-store' }).then(r => r.json()));
     setItem(assets.itemCatalog.find(entry => entry.name === 'Crimson Wayfarer') ?? null);
   }
+  if (profile) return <DashboardShell profile={profile} activeTab={tab} onTabChange={setTab} onSessionOpen={() => {}}>
+    <h2>Campaign workbench</h2>
+  </DashboardShell>;
   return <main className="mx-auto max-w-6xl p-4">
+    <button type="button" onClick={() => { void fetch('/api/auth/me').then(response => response.json()).then(data => setProfile(data.profile)); }}>Campaign fixture</button>
     <UpdateAssetsPanel />
     <div className="mt-4 border-t border-[var(--line)] pt-4"><button type="button" onClick={() => void inspect()}>Inspect as Ranger</button>
       {item && <div className={`${rarityClass(item.rarity)} mt-2 rounded-lg border p-3`}>

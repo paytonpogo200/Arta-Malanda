@@ -5937,7 +5937,7 @@ begin;
 create table if not exists public.storage_properties (
   id uuid primary key default gen_random_uuid(),
   owner_user_id uuid not null references public.profiles(id) on delete cascade,
-  property_kind text not null check (property_kind in ('house', 'stable')),
+  property_kind text not null,
   city_key text not null default 'wild',
   property_name text not null,
   capacity integer not null check (capacity between 0 and 500),
@@ -5949,6 +5949,10 @@ create table if not exists public.storage_properties (
   constraint storage_properties_name_not_blank check (length(trim(property_name)) > 0),
   constraint storage_properties_city_key_not_blank check (length(trim(city_key)) > 0)
 );
+
+alter table public.storage_properties drop constraint if exists storage_properties_property_kind_check;
+alter table public.storage_properties add constraint storage_properties_property_kind_check
+  check (property_kind in ('house', 'stable', 'dm_inventory'));
 
 create unique index if not exists storage_properties_one_main_house
   on public.storage_properties(owner_user_id)
@@ -6892,6 +6896,9 @@ declare
   v_actor public.characters%rowtype;
   v_actor_city_key text;
 begin
+  if p_property.property_kind = 'dm_inventory' then
+    return coalesce(p_profile.role = 'dm' and p_profile.id = p_property.owner_user_id,false);
+  end if;
   if p_profile.role = 'dm'::public.user_role then return true; end if;
   if p_profile.id is distinct from p_property.owner_user_id or p_property.is_locked then return false; end if;
   if p_actor_character_id is null then return false; end if;
@@ -6956,6 +6963,10 @@ declare
   v_carrier public.characters%rowtype;
 begin
   v_owner_user_id := public.inventory_item_owner_user_id(p_item);
+  if exists (select 1 from public.storage_properties s where s.id=p_item.property_id and s.property_kind='dm_inventory') then
+    if p_profile.role = 'dm' and p_profile.id = v_owner_user_id then return; end if;
+    raise exception 'Only the owning Dungeon Master can access this inventory.' using errcode='42501';
+  end if;
   if p_profile.role = 'dm'::public.user_role then return; end if;
   if v_owner_user_id is null or v_owner_user_id is distinct from p_profile.id then
     raise exception 'You do not control that item.';
@@ -7789,7 +7800,7 @@ begin
   with homes as (
     select storage.display_order, storage.created_at, storage.id,
       public.storage_property_record_to_json(storage, v_profile, p_actor_character_id) as payload
-    from public.storage_properties storage where storage.owner_user_id = p_owner_user_id
+    from public.storage_properties storage where storage.owner_user_id = p_owner_user_id and storage.property_kind <> 'dm_inventory'
     union all
     select item.storage_display_order, item.created_at, item.id,
       public.mobile_property_record_to_json(item, p_owner_user_id, v_profile, p_actor_character_id)
@@ -7799,6 +7810,7 @@ begin
     where item.parent_item_id is null and item.loadout_slot is null and item.is_storage
       and public.portable_property_kind(item.item_name, item.item_type) is not null
       and not item.storage_recovery and (item.character_id is null or item.storage_active)
+      and fixed.property_kind is distinct from 'dm_inventory'
       and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id
   )
   select coalesce(jsonb_agg(payload order by display_order, created_at, id), '[]'::jsonb) into v_homes from homes;
@@ -7811,11 +7823,12 @@ begin
     where item.id = p_selected_home_id and item.parent_item_id is null and item.loadout_slot is null
       and public.portable_property_kind(item.item_name, item.item_type) is not null
       and not item.storage_recovery and (item.character_id is null or item.storage_active)
+      and fixed.property_kind is distinct from 'dm_inventory'
       and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id;
     if v_selected_mobile.id is not null then v_selected_source := 'mobile'; v_selected_id := v_selected_mobile.id; end if;
   elsif p_selected_home_id is not null then
     select * into v_selected_property from public.storage_properties
-    where id = p_selected_home_id and owner_user_id = p_owner_user_id;
+    where id = p_selected_home_id and owner_user_id = p_owner_user_id and property_kind <> 'dm_inventory';
     if v_selected_property.id is not null then v_selected_source := 'static'; v_selected_id := v_selected_property.id; end if;
   end if;
 
@@ -7827,7 +7840,7 @@ begin
         storage.property_kind = 'house' and storage.is_main as is_main,
         storage.display_order, storage.created_at, 0 as source_order
       from public.storage_properties storage
-      where storage.owner_user_id = p_owner_user_id
+      where storage.owner_user_id = p_owner_user_id and storage.property_kind <> 'dm_inventory'
       union all
       select 'mobile'::text, item.id,
         public.mobile_property_accessible(v_profile, item, p_actor_character_id),
@@ -7839,6 +7852,7 @@ begin
       where item.parent_item_id is null and item.loadout_slot is null
         and public.portable_property_kind(item.item_name, item.item_type) is not null
         and not item.storage_recovery and (item.character_id is null or item.storage_active)
+        and fixed.property_kind is distinct from 'dm_inventory'
         and coalesce(carrier.owner_user_id, fixed.owner_user_id) = p_owner_user_id
     ) candidate
     order by candidate.accessible desc, candidate.is_main desc,
@@ -9230,7 +9244,10 @@ declare
 begin
   select * into v_source from public.inventory_items where id = p_item_id for update;
   select * into v_target_character from public.characters where id = p_to_character_id;
-  if v_source.id is null or v_source.character_id is distinct from p_from_character_id then raise exception 'A trade item is no longer held by the expected character.'; end if;
+  if v_source.id is null or v_source.character_id is distinct from p_from_character_id
+    or (p_from_character_id is null and not exists (
+      select 1 from public.storage_properties s where s.id=v_source.property_id and s.property_kind='dm_inventory'
+    )) then raise exception 'The item is no longer in its expected inventory.'; end if;
   if v_target_character.id is null then raise exception 'Receiving character was not found.'; end if;
   if v_source.storage_recovery or (v_source.parent_item_id is not null and public.inventory_recovery_root(v_source.parent_item_id) is not null) then
     raise exception 'Withdraw this item from Temporary Storage before gifting or trading it.';
@@ -10707,6 +10724,147 @@ begin
 end
 $$;
 
+create or replace function public.inventory_design_state(p_item public.inventory_items)
+returns jsonb language sql stable set search_path=public,pg_temp as $$
+  select (p.value - array['category','visualIcon','potionStrength','potionProperty','potionQuality','material','legendaryWeapon']) ||
+    jsonb_strip_nulls(jsonb_build_object(
+      'category',nullif(p.value->>'category',''),'visualIcon',nullif(p.value->>'visualIcon',''),
+      'material',nullif(p.value->>'material',''),'potionStrength',nullif(p.value->>'potionStrength',''),
+      'potionProperty',nullif(p.value->>'potionProperty',''),'potionQuality',nullif(p.value->>'potionQuality',''),
+      'legendaryWeapon',coalesce((p.value->>'legendaryWeapon')::boolean,false)
+    ))
+  from (select public.inventory_item_record_to_json(p_item) - array[
+    'id','characterId','propertyId','parentItemId','slotIndex','loadoutSlot','quantity','displayName','storageActive',
+    'storageRecovery','catalogItemId','independent','enchantment','runeName','enhancementCount','spellBookForm',
+    'bookData','bookRevision','canBeEnhanced','canBeEnchanted'
+  ] as value) p
+$$;
+
+create or replace function public.edit_inventory_design(
+  p_profile public.profiles, p_id uuid, p_design public.inventory_items,
+  p_actor uuid, p_draft jsonb, p_quantity numeric
+)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare
+  v_item public.inventory_items;
+  v_next public.inventory_items := p_design;
+  v_defaults jsonb;
+  v_book jsonb;
+  v_amount numeric;
+  v_slot integer;
+  v_modifiers jsonb;
+begin
+  select * into v_item from public.inventory_items where id=p_id for update;
+  if not found then raise exception 'This inventory item no longer exists.'; end if;
+  perform public.assert_inventory_item_control(p_profile,v_item,p_actor);
+  if public.inventory_recovery_root(v_item.id) is not null then raise exception 'Withdraw this item from Temporary Storage before editing it.'; end if;
+  v_book := v_item.book_data;
+  if v_item.book_data is not null and v_next.item_type <> 'book' then raise exception 'A written book must stay a book.'; end if;
+  if v_next.item_type='book' and p_draft->'bookData' is not null
+     and p_draft->'bookData'<>'null'::jsonb and p_draft->'bookData' is distinct from v_book then
+    if coalesce(p_draft->>'expectedBookRevision','0')::int is distinct from v_item.book_revision then
+      raise exception 'This book changed in another window. Reopen the editor.' using errcode='40001';
+    end if;
+    v_book := public.assert_book_data(p_draft->'bookData');
+    select coalesce(string_agg(page.value #>> '{}',E'\n\n--- page ---\n\n' order by page.ordinality),'')
+      into v_next.item_description
+    from jsonb_array_elements(public.book_plain_pages(v_book)) with ordinality page(value,ordinality);
+  elsif v_book is not null then
+    v_next.item_description := v_item.item_description;
+  end if;
+  if public.inventory_design_state(v_item) = public.inventory_design_state(v_next)
+    and v_book is not distinct from v_item.book_data then
+    return public.inventory_item_record_to_json(v_item);
+  end if;
+
+  v_amount := public.assert_inventory_item_quantity(v_item,coalesce(p_quantity,v_item.quantity));
+  if v_amount > v_item.quantity then raise exception 'That quantity is no longer in this stack.'; end if;
+  if v_item.quantity>1 and p_quantity is null then raise exception 'Choose how many items in this stack to edit.'; end if;
+  if (v_item.storage_active and (not v_next.is_storage or
+        public.additional_storage_kind(v_item.item_name,v_item.item_type) is distinct from public.additional_storage_kind(v_next.item_name,v_next.item_type)))
+    or exists (select 1 from public.inventory_items child where child.parent_item_id=v_item.id
+      and (not v_next.is_storage or child.slot_index>=v_next.storage_capacity or
+        public.portable_property_kind(v_item.item_name,v_item.item_type) is distinct from public.portable_property_kind(v_next.item_name,v_next.item_type)))
+  then raise exception 'Move the affected storage or contents before changing this item.'; end if;
+  if v_item.loadout_slot is not null and (
+      not public.loadout_slot_accepts_item(v_item.loadout_slot,v_next.item_type,v_next.is_accessory)
+      or (v_item.loadout_slot='weapon' and v_next.is_two_handed and exists (
+        select 1 from public.inventory_items i where i.character_id=v_item.character_id and i.loadout_slot='shield'))
+    ) then raise exception 'Unequip this item before changing how it fits the loadout.'; end if;
+  if not public.inventory_item_stack_policy(v_next) and v_amount<>1 then
+    raise exception 'Choose one item when changing a stack into individual items.';
+  end if;
+  perform public.assert_inventory_item_quantity(v_next,v_amount);
+
+  select default_modifiers into v_defaults from public.item_catalog where id=v_item.item_catalog_id for share;
+  v_defaults := coalesce(v_defaults,'{}');
+  -- Copy non-editor metadata too; numeric and structured effects in the draft are already effective totals.
+  select coalesce(jsonb_object_agg(entry.key,entry.value),'{}') into v_modifiers
+  from jsonb_each(v_defaults || v_item.modifiers) entry
+  where entry.key not in ('effects','abilities','legendaryWeapon','itemDetails','grantDefaults')
+    and not (public.equipment_flat_totals('{}',v_defaults || v_item.modifiers) ? entry.key);
+  v_modifiers := v_modifiers || v_next.modifiers;
+  v_modifiers := jsonb_set(v_modifiers,'{itemDetails}',coalesce(v_item.modifiers->'itemDetails','{}')
+    || v_next.modifiers->'itemDetails'
+    || jsonb_build_object(
+      'category',coalesce(v_next.modifiers #> '{itemDetails,category}','null'::jsonb),
+      'visualIcon',coalesce(v_next.modifiers #> '{itemDetails,visualIcon}','null'::jsonb),
+      'canBeEnhanced',case when (v_item.item_type,v_item.material) is not distinct from (v_next.item_type,v_next.material)
+        then public.inventory_item_forge_allowed(v_item,false) else public.inventory_item_forge_allowed(v_next,false) end,
+      'canBeEnchanted',case when (v_item.item_type,v_item.material) is not distinct from (v_next.item_type,v_next.material)
+        then public.inventory_item_forge_allowed(v_item,true) else public.inventory_item_forge_allowed(v_next,true) end));
+  if exists (select 1 from public.household_item_effects effect where effect.item_catalog_id=v_item.item_catalog_id) then
+    v_modifiers := v_modifiers || jsonb_build_object('householdEffectOrigin',v_item.item_catalog_id);
+  end if;
+  if (v_item.item_type,coalesce(v_item.material,'')) is distinct from (v_next.item_type,v_next.material)
+    and ((nullif(v_item.enchantment,'') is not null and not public.inventory_item_forge_allowed(v_next,true))
+      or (v_item.enhancement_count>0 and not public.inventory_item_forge_allowed(v_next,false))) then
+    raise exception 'Choose a type and material that support the existing forge effects.';
+  end if;
+
+  v_slot := v_item.slot_index;
+  if v_amount<v_item.quantity then
+    if not public.inventory_item_stack_policy(v_item) or v_item.loadout_slot is not null then
+      raise exception 'This item cannot be split.';
+    end if;
+    if v_item.parent_item_id is not null then
+      v_slot := public.first_free_container_slot(v_item.parent_item_id);
+    elsif v_item.property_id is not null then
+      v_slot := public.first_free_property_slot(v_item.property_id);
+    else
+      v_slot := public.first_free_character_slot(v_item.character_id);
+    end if;
+    if v_slot is null then raise exception 'An empty slot in this inventory is required to edit part of a stack.'; end if;
+  end if;
+  v_next := jsonb_populate_record(v_item,jsonb_build_object(
+    'item_catalog_id',null,'is_independent_item',true,'quantity',v_amount,'slot_index',v_slot,
+    'item_name',v_next.item_name,'item_type',v_next.item_type,'rarity',v_next.rarity,
+    'item_description',v_next.item_description,'is_accessory',v_next.is_accessory,'is_storage',v_next.is_storage,
+    'storage_capacity',v_next.storage_capacity,'material',nullif(v_next.material,''),'is_two_handed',v_next.is_two_handed,
+    'potion_strength',v_next.potion_strength,'potion_property',v_next.potion_property,'potion_quality',v_next.potion_quality,
+    'modifiers',v_modifiers,'book_data',v_book,
+    'book_revision',v_item.book_revision+(v_book is distinct from v_item.book_data)::int));
+  if v_amount<v_item.quantity then
+    update public.inventory_items set quantity=quantity-v_amount where id=v_item.id;
+    v_next.id := gen_random_uuid();
+    v_next.created_at := now();
+    v_next.updated_at := now();
+    insert into public.inventory_items select (v_next).* returning * into v_next;
+  else
+    update public.inventory_items set
+      item_catalog_id=null,is_independent_item=true,item_name=v_next.item_name,item_type=v_next.item_type,rarity=v_next.rarity,
+      item_description=v_next.item_description,is_accessory=v_next.is_accessory,is_storage=v_next.is_storage,
+      storage_capacity=v_next.storage_capacity,material=v_next.material,is_two_handed=v_next.is_two_handed,
+      potion_strength=v_next.potion_strength,potion_property=v_next.potion_property,potion_quality=v_next.potion_quality,
+      modifiers=v_next.modifiers,book_data=v_next.book_data,book_revision=v_next.book_revision
+    where id=v_item.id returning * into v_next;
+  end if;
+  return public.inventory_item_record_to_json(v_next);
+end
+$$;
+revoke execute on function public.inventory_design_state(public.inventory_items),
+  public.edit_inventory_design(public.profiles,uuid,public.inventory_items,uuid,jsonb,numeric) from public,anon,authenticated;
+
 create or replace function public.save_guided_item(
   p_session_token text, p_draft jsonb, p_destination jsonb default null,
   p_catalog_id uuid default null, p_source_id uuid default null, p_instance_id uuid default null
@@ -10718,10 +10876,10 @@ declare
   v_existing public.inventory_items;
   v_definition jsonb;
   v_saved jsonb;
-  v_patch jsonb;
   v_character uuid := nullif(p_destination->>'characterId','')::uuid;
   v_actor uuid := coalesce(nullif(p_destination->>'actorCharacterId','')::uuid,v_character);
   v_home uuid := nullif(p_destination->>'homeId','')::uuid;
+  v_dm_inventory uuid := nullif(p_destination->>'dmInventoryId','')::uuid;
   v_parent uuid := nullif(p_destination->>'parentItemId','')::uuid;
   v_slot int := nullif(p_destination->>'slotIndex','')::integer;
   v_quantity numeric := coalesce((p_destination->>'quantity')::numeric,1);
@@ -10732,13 +10890,15 @@ begin
     or (v_permanent and p_instance_id is not null) or (not v_permanent and (p_catalog_id is not null or p_source_id is not null))
     or (p_catalog_id is not null and p_source_id is not null)
     or (p_catalog_id is not null and v_character is not null)
-    or (v_permanent and v_home is not null) then raise exception 'Choose a valid item destination.'; end if;
+    or (v_permanent and v_home is not null)
+    or (v_dm_inventory is not null and (v_permanent or v_home is not null or v_character is not null))
+    then raise exception 'Choose a valid item destination.'; end if;
   if p_draft->>'type'<>'currency' or not (v_permanent and p_catalog_id is not null) then
     v_design := public.item_design_candidate(p_draft,v_permanent);
   end if;
   if v_permanent then
     v_definition := public.save_item_catalog_definition(p_session_token,p_catalog_id,p_source_id,
-      p_draft - array['persistence','isAccessory','bookData']::text[]);
+      p_draft - array['persistence','isAccessory','bookData','expectedBookRevision']::text[]);
     if v_character is not null then
       if v_quantity <= 0 or mod(v_quantity,(v_definition->>'quantityStep')::numeric)<>0 then
         raise exception 'Choose a positive quantity in the item''s allowed increments.';
@@ -10750,46 +10910,12 @@ begin
   end if;
 
   if p_instance_id is not null then
-    select * into v_existing from public.inventory_items where id=p_instance_id for update;
-    if v_existing.id is null or v_existing.item_catalog_id is not null then
-      raise exception 'Edit the catalog definition for linked items.';
+    v_saved := public.edit_inventory_design(v_profile,p_instance_id,v_design,v_actor,p_draft,(p_destination->>'editQuantity')::numeric);
+  elsif v_dm_inventory is not null then
+    if v_design.item_type='book' and p_draft->'bookData' is not null and p_draft->'bookData'<>'null'::jsonb then
+      v_design.book_data := public.assert_book_data(p_draft->'bookData');
     end if;
-    perform public.assert_inventory_item_control(v_profile,v_existing,v_actor);
-    if exists (select 1 from public.inventory_items child
-      where child.parent_item_id=v_existing.id
-        and (not v_design.is_storage or child.slot_index>=v_design.storage_capacity
-          or public.portable_property_kind(v_existing.item_name,v_existing.item_type)
-             is distinct from public.portable_property_kind(v_design.item_name,v_design.item_type))) then
-      raise exception 'Move the affected contents before changing this storage.';
-    end if;
-    if (v_existing.item_type is distinct from v_design.item_type or v_existing.material is distinct from v_design.material)
-      and ((nullif(v_existing.enchantment,'') is not null and not public.inventory_item_forge_allowed(v_design,true))
-        or (v_existing.enhancement_count>0 and not public.inventory_item_forge_allowed(v_design,false))) then
-      raise exception 'Choose a type and material that support the item''s existing forge effects.';
-    end if;
-    if not public.inventory_item_stack_policy(v_design) and v_existing.quantity>1 then
-      raise exception 'Split the stack before changing this item to an individual item.';
-    end if;
-    perform public.assert_inventory_item_quantity(v_design,v_existing.quantity);
-    if v_existing.loadout_slot is not null and (
-      not public.loadout_slot_accepts_item(v_existing.loadout_slot,v_design.item_type,v_design.is_accessory)
-      or (v_existing.loadout_slot='weapon' and v_design.is_two_handed and exists (
-        select 1 from public.inventory_items i where i.character_id=v_existing.character_id and i.loadout_slot='shield'))
-    ) then raise exception 'Unequip this item before changing how it fits the loadout.'; end if;
-    v_patch := jsonb_build_object('name',v_design.item_name,'type',v_design.item_type,'rarity',v_design.rarity,
-      'itemDescription',v_design.item_description,'isAccessory',v_design.is_accessory,'isStorage',v_design.is_storage,
-      'storageCapacity',v_design.storage_capacity,'material',v_design.material,'isTwoHanded',v_design.is_two_handed,
-      'potionStrength',v_design.potion_strength,'potionProperty',v_design.potion_property,'potionQuality',v_design.potion_quality,
-      'modifiers',coalesce((select jsonb_object_agg(entry.key,entry.value)
-        from jsonb_each(v_existing.modifiers) entry
-        where entry.key not in ('effects','abilities','legendaryWeapon','itemDetails','grantDefaults')
-          and not (public.equipment_flat_totals('{}',v_existing.modifiers) ? entry.key)), '{}'::jsonb)
-        || v_design.modifiers);
-    if v_existing.property_id is not null or public.inventory_portable_property_root(v_existing.id) is not null then
-      v_saved := public.update_house_inventory_item_state(p_session_token,p_instance_id,v_actor,v_patch);
-    else
-      v_saved := public.update_inventory_item_state(p_session_token,p_instance_id,v_patch);
-    end if;
+    v_saved := public.insert_dm_inventory_item(v_profile,v_dm_inventory,v_slot,v_quantity,v_design);
   else
     if v_character is null and v_home is null then raise exception 'Choose a character or a property for this one-off.'; end if;
     perform public.assert_inventory_item_quantity(v_design,v_quantity);
@@ -11850,5 +11976,272 @@ begin
 end
 $hearthstone$;
 -- HEARTHSTONE_INSTALL_END
+
+-- Preset keys are the original forge recipes (plus the recipe-backed Dragonscale Bow).
+-- Existing per-instance modifiers and independent items are never rewritten.
+do $preset_equipment$
+begin
+  insert into public.app_data_repairs(repair_key) values ('verified-preset-equipment-inherent-v1') on conflict do nothing;
+  if not found then return; end if;
+  insert into public.item_catalog(item_key,item_name,item_type,rarity,category,material,is_stackable)
+  values ('dragonscale-shield','Dragonscale Shield','shield','Legendary','Shield Creation','Dragonscale',false)
+  on conflict(item_key) do nothing;
+  with prescribed as (
+    select c.id, c.default_modifiers, c.item_key,
+      public.forge_material_modifiers(recipe.material,recipe.item_type) as expected
+    from (values
+      ('steel-sword','Steel','weapon'),('steel-battleaxe','Steel','weapon'),('steel-mace','Steel','weapon'),
+      ('steel-dagger','Steel','weapon'),('steel-shield','Steel','shield'),('steel-armor','Steel','armor'),
+      ('mythril-shield','Mythril','shield'),('iron-armor','Iron','armor'),('leather-armor','Leather','armor'),
+      ('vaylium-shield','Vaylium','shield'),('vaylium-armor','Vaylium','armor'),
+      ('vaylium-sword','Vaylium','weapon'),('vaylium-dagger','Vaylium','weapon'),
+      ('vaylium-mace','Vaylium','weapon'),('vaylium-battleaxe','Vaylium','weapon'),
+      ('vaylium-pickaxe','Vaylium','tool'),('vaylium-axe','Vaylium','tool'),
+      ('dragonscale-shield','Dragonscale','shield'),('dragonscale-armor','Dragonscale','armor'),
+      ('dragonscale-bow','Dragonscale','weapon'),('dragonscale-sword','Dragonscale','weapon'),
+      ('dragonscale-dagger','Dragonscale','weapon'),('dragonscale-mace','Dragonscale','weapon'),
+      ('dragonscale-battleaxe','Dragonscale','weapon'),('dragonscale-pickaxe','Dragonscale','tool'),('dragonscale-axe','Dragonscale','tool')
+    ) recipe(key,material,item_type)
+    join public.item_catalog c on c.item_key=recipe.key and c.item_type=recipe.item_type
+      and (recipe.key='dragonscale-shield' or lower(c.material)=lower(recipe.material))
+  ), corrected as (
+    select id, case when item_key='dragonscale-shield' then default_modifiers || expected
+      else expected || default_modifiers end as modifiers from prescribed
+  )
+  update public.item_catalog c set default_modifiers=corrected.modifiers,revision=c.revision+1
+  from corrected where corrected.id=c.id and corrected.modifiers is distinct from c.default_modifiers;
+end
+$preset_equipment$;
+
+-- DM inventories are private roots in the existing storage/slot model.
+create table if not exists public.dm_inventory_gift_receipts (
+  owner_user_id uuid not null references public.profiles(id) on delete cascade,
+  request_id uuid not null,
+  intent jsonb not null,
+  primary key(owner_user_id,request_id)
+);
+alter table public.dm_inventory_gift_receipts enable row level security;
+revoke all on public.dm_inventory_gift_receipts from public,anon,authenticated;
+
+create or replace function public.insert_dm_inventory_item(
+  p_dm public.profiles, p_inventory uuid, p_slot integer, p_quantity numeric, p_template public.inventory_items
+)
+returns jsonb language plpgsql set search_path=public,pg_temp as $$
+declare
+  v_store public.storage_properties;
+  v_item public.inventory_items := p_template;
+begin
+  select * into v_store from public.storage_properties
+    where id=p_inventory and property_kind='dm_inventory' and owner_user_id=p_dm.id and p_dm.role='dm' for update;
+  if not found then raise exception 'DM inventory not found.' using errcode='42501'; end if;
+  v_item.quantity := public.assert_inventory_item_quantity(v_item,p_quantity);
+  if not public.inventory_item_stack_policy(v_item) and p_quantity<>1 then
+    raise exception 'Add this item one at a time.';
+  end if;
+  p_slot := coalesce(p_slot,public.first_free_property_slot(v_store.id));
+  if p_slot is null or p_slot<0 or p_slot>=v_store.capacity then raise exception 'This DM inventory has no available slot.'; end if;
+  if exists (select 1 from public.inventory_items where property_id=v_store.id and parent_item_id is null and slot_index=p_slot) then
+    raise exception 'That slot is occupied. Choose an empty slot.';
+  end if;
+  insert into public.inventory_items(property_id,slot_index,quantity,item_catalog_id,is_independent_item,
+    item_name,item_description,item_type,rarity,material,is_accessory,is_storage,storage_capacity,is_two_handed,
+    modifiers,enchantment,enhancement_count,potion_strength,potion_property,potion_quality,book_data)
+  values (v_store.id,p_slot,v_item.quantity,v_item.item_catalog_id,v_item.is_independent_item,
+    v_item.item_name,coalesce(v_item.item_description,''),v_item.item_type,v_item.rarity,v_item.material,
+    v_item.is_accessory,v_item.is_storage,v_item.storage_capacity,v_item.is_two_handed,v_item.modifiers,
+    v_item.enchantment,v_item.enhancement_count,v_item.potion_strength,v_item.potion_property,v_item.potion_quality,v_item.book_data)
+  returning * into v_item;
+  return public.inventory_item_record_to_json(v_item);
+end
+$$;
+
+create or replace function public.get_dm_inventories(p_session_token text,p_inventory uuid default null)
+returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+declare
+  v_dm public.profiles := public.require_dm_profile(p_session_token);
+  v_inventory uuid;
+begin
+  select id into v_inventory from public.storage_properties
+  where property_kind='dm_inventory' and owner_user_id=v_dm.id
+  order by (p_inventory is not null and id=p_inventory) desc,created_at,id limit 1;
+  return jsonb_build_object(
+    'selectedId',v_inventory,
+    'inventories',(select coalesce(jsonb_agg(jsonb_build_object('id',id,'name',property_name,'capacity',capacity)
+      order by created_at,id),'[]') from public.storage_properties where property_kind='dm_inventory' and owner_user_id=v_dm.id),
+    'items',(select coalesce(jsonb_agg(public.inventory_item_record_to_json(i) order by slot_index,id),'[]')
+      from public.inventory_items i where property_id=v_inventory)
+  );
+end
+$$;
+
+create or replace function public.manage_dm_inventory(p_session_token text,p_inventory uuid,p_action text,p_details jsonb)
+returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+declare
+  v_dm public.profiles := public.require_dm_profile(p_session_token);
+  v_store public.storage_properties;
+  v_item public.inventory_items;
+  v_target public.characters;
+  v_name text;
+  v_capacity int;
+  v_slot int;
+  v_label text;
+  v_quantity numeric;
+  v_intent jsonb;
+begin
+  if p_inventory is not null then
+    select * into v_store from public.storage_properties
+      where id=p_inventory and property_kind='dm_inventory' and owner_user_id=v_dm.id for update;
+    if not found then raise exception 'DM inventory not found.' using errcode='42501'; end if;
+  end if;
+  if p_action='save' then
+    v_name := trim(coalesce(p_details->>'name',''));
+    v_capacity := (p_details->>'capacity')::int;
+    if length(v_name) not between 1 and 80 or v_capacity is null or v_capacity not between 1 and 500 then
+      raise exception 'Enter a name and a capacity from 1 to 500 slots.';
+    end if;
+    if v_store.id is null then
+      insert into public.storage_properties(owner_user_id,property_kind,property_name,capacity)
+      values(v_dm.id,'dm_inventory',v_name,v_capacity) returning id into p_inventory;
+    else
+      if exists (select 1 from public.inventory_items where property_id=v_store.id and parent_item_id is null and slot_index>=v_capacity) then
+        raise exception 'Move the items in the slots that would be removed before reducing capacity.';
+      end if;
+      update public.storage_properties set property_name=v_name,capacity=v_capacity,updated_at=now() where id=v_store.id;
+    end if;
+  elsif v_store.id is null then
+    raise exception 'Choose a DM inventory.';
+  elsif p_action='catalog' then
+    v_slot := (p_details->>'slotIndex')::int;
+    v_item := public.new_catalog_inventory_item((p_details->>'catalogItemId')::uuid);
+    perform public.insert_dm_inventory_item(v_dm,v_store.id,v_slot,(p_details->>'quantity')::numeric,v_item);
+  else
+    if p_action='gift' then
+      if p_details->>'requestId' is null then raise exception 'A gift confirmation ID is required.'; end if;
+      v_intent := jsonb_build_object('inventory',v_store.id,'item',p_details->'itemId',
+        'character',p_details->'characterId','quantity',(p_details->>'quantity')::numeric);
+      insert into public.dm_inventory_gift_receipts(owner_user_id,request_id,intent)
+      values(v_dm.id,(p_details->>'requestId')::uuid,v_intent) on conflict do nothing;
+      if not found then
+        if not exists (select 1 from public.dm_inventory_gift_receipts
+          where owner_user_id=v_dm.id and request_id=(p_details->>'requestId')::uuid and intent=v_intent) then
+          raise exception 'This confirmation was already used. Review the inventory before starting a new gift.';
+        end if;
+        return public.get_dm_inventories(p_session_token,p_inventory);
+      end if;
+    end if;
+    select * into v_item from public.inventory_items
+      where id=(p_details->>'itemId')::uuid and property_id=v_store.id and parent_item_id is null for update;
+    if not found then raise exception 'This item is no longer in this inventory.'; end if;
+    case p_action
+      when 'move' then
+        perform public.move_inventory_item_instance(v_dm,null,v_item.id,null,v_store.id,null,(p_details->>'slotIndex')::int,null);
+      when 'remove' then
+        perform public.drop_house_inventory_item_quantity(p_session_token,v_item.id,null,v_item.quantity);
+      when 'gift' then
+        select c.* into v_target from public.characters c join public.profiles p on p.id=c.owner_user_id
+          where c.id=(p_details->>'characterId')::uuid and c.kind='player' and p.role='player' for update of c;
+        if not found then raise exception 'Choose an assigned player character.'; end if;
+        v_quantity := public.assert_inventory_item_quantity(v_item,(p_details->>'quantity')::numeric);
+        if not public.inventory_item_stack_policy(v_item) and v_quantity<>1 then raise exception 'Gift this item one at a time.'; end if;
+        v_label := public.transfer_trade_inventory_item(v_item.id,null,v_target.id,v_quantity);
+        perform public.notify_item_gift_recipient(v_dm,null::public.characters,v_target,v_label);
+      else raise exception 'Unknown DM inventory action.';
+    end case;
+  end if;
+  perform public.touch_app_live_update('dm-inventories',p_inventory::text);
+  return public.get_dm_inventories(p_session_token,p_inventory);
+end
+$$;
+revoke execute on function public.insert_dm_inventory_item(public.profiles,uuid,integer,numeric,public.inventory_items),
+  public.get_dm_inventories(text,uuid),public.manage_dm_inventory(text,uuid,text,jsonb) from public,anon,authenticated;
+grant execute on function public.get_dm_inventories(text,uuid) to anon,authenticated;
+grant execute on function public.manage_dm_inventory(text,uuid,text,jsonb) to anon,authenticated;
+
+create table if not exists public.plot_objectives (
+  id uuid primary key default gen_random_uuid(),
+  title text not null check (length(trim(title)) between 1 and 120),
+  description text not null default '' check (length(description)<=2500),
+  classification text not null check (classification in ('main','side')),
+  completed boolean not null default false,
+  display_order int not null default 0 check (display_order between 0 and 10000)
+);
+create table if not exists public.plot_images (
+  kind text primary key check (kind in ('icon','portrait')),
+  revision uuid not null default gen_random_uuid(),
+  image bytea not null check (octet_length(image) between 32 and 786432)
+);
+alter table public.plot_objectives enable row level security;
+alter table public.plot_images enable row level security;
+revoke all on public.plot_objectives,public.plot_images from public,anon,authenticated;
+
+create or replace function public.get_the_plot(p_session_token text)
+returns jsonb language plpgsql stable security definer set search_path=public,pg_temp as $$
+begin
+  if (public.profile_from_campaign_session(p_session_token)).id is null then
+    raise exception 'Log in to view The Plot.' using errcode='28000';
+  end if;
+  return jsonb_build_object(
+    'objectives',(select coalesce(jsonb_agg(jsonb_build_object(
+      'id',id,'title',title,'description',description,'classification',classification,'completed',completed,'order',display_order)
+      order by classification,display_order,title,id),'[]') from public.plot_objectives),
+    'images',(select coalesce(jsonb_object_agg(kind,revision),'{}') from public.plot_images));
+end
+$$;
+
+create or replace function public.save_plot_objective(p_session_token text,p_id uuid,p_details jsonb)
+returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+begin
+  perform public.require_dm_profile(p_session_token);
+  if p_details is null then
+    delete from public.plot_objectives where id=p_id;
+  elsif p_id is null then
+    insert into public.plot_objectives(title,description,classification,completed,display_order)
+    values(trim(p_details->>'title'),trim(coalesce(p_details->>'description','')),p_details->>'classification',
+      coalesce((p_details->>'completed')::boolean,false),coalesce((p_details->>'order')::int,0));
+  else
+    update public.plot_objectives set title=trim(p_details->>'title'),description=trim(coalesce(p_details->>'description','')),
+      classification=p_details->>'classification',completed=coalesce((p_details->>'completed')::boolean,false),
+      display_order=coalesce((p_details->>'order')::int,0) where id=p_id;
+    if not found then raise exception 'That objective was removed.'; end if;
+  end if;
+  perform public.touch_app_live_update('plot');
+  return public.get_the_plot(p_session_token);
+end
+$$;
+
+create or replace function public.get_plot_image(p_session_token text,p_kind text,p_revision uuid)
+returns text language plpgsql stable security definer set search_path=public,pg_temp as $$
+begin
+  if (public.profile_from_campaign_session(p_session_token)).id is null then raise exception 'Log in first.' using errcode='28000'; end if;
+  return (select encode(image,'base64') from public.plot_images where kind=p_kind and revision=p_revision);
+end
+$$;
+
+create or replace function public.save_plot_image(p_session_token text,p_kind text,p_image text)
+returns jsonb language plpgsql security definer set search_path=public,pg_temp as $$
+declare v_image bytea;
+begin
+  perform public.require_dm_profile(p_session_token);
+  if p_kind is null or p_kind not in ('icon','portrait') then raise exception 'Choose the button icon or NPC portrait.'; end if;
+  if p_image is null then
+    delete from public.plot_images where kind=p_kind;
+  else
+    if length(p_image)>1048576 then raise exception 'This image is too large.'; end if;
+    v_image := decode(p_image,'base64');
+    if substring(v_image from 1 for 4) <> decode('52494646','hex')
+      or substring(v_image from 9 for 4) <> decode('57454250','hex') then raise exception 'Invalid WebP image.'; end if;
+    insert into public.plot_images(kind,image) values(p_kind,v_image)
+    on conflict(kind) do update set image=excluded.image,revision=gen_random_uuid();
+  end if;
+  perform public.touch_app_live_update('plot');
+  return public.get_the_plot(p_session_token);
+end
+$$;
+revoke execute on function public.get_the_plot(text),public.save_plot_objective(text,uuid,jsonb),
+  public.get_plot_image(text,text,uuid),public.save_plot_image(text,text,text) from public,anon,authenticated;
+grant execute on function public.get_the_plot(text) to anon,authenticated;
+grant execute on function public.save_plot_objective(text,uuid,jsonb) to anon,authenticated;
+grant execute on function public.get_plot_image(text,text,uuid) to anon,authenticated;
+grant execute on function public.save_plot_image(text,text,text) to anon,authenticated;
 
 commit;

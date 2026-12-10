@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { BookOpen, CalendarDays, Compass, Landmark, LogOut, Map, PawPrint, ScrollText, Settings2, Shield, Swords } from 'lucide-react';
 import { DailyRewardsHub } from '@/components/app-shell/DailyRewardsHub';
+import { DmInventoriesHub } from '@/components/app-shell/DmInventoriesHub';
 import { NotificationHub } from '@/components/app-shell/NotificationHub';
+import { PlotHub } from '@/components/app-shell/PlotHub';
 import type { DashboardStatePayload } from '@/features/dashboard/state';
 import { normalizeDashboardState } from '@/features/dashboard/state';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
@@ -131,6 +133,7 @@ export function DashboardShell({ profile, activeTab, onTabChange, onSessionOpen,
           </div>
 
           <div className="flex gap-2">
+            {isDm && <DmInventoriesHub />}
             <DailyRewardsHub profile={profile} available={state.dailyRewards.available} onRefresh={refresh} />
             <NotificationHub profile={profile} notices={state.notifications} onRefresh={refresh} onSessionOpen={onSessionOpen} />
             <button
@@ -147,6 +150,7 @@ export function DashboardShell({ profile, activeTab, onTabChange, onSessionOpen,
 
       <section className={`mx-auto max-w-6xl px-4 py-4 ${contentPadding}`}>
         {children}
+        <PlotHub isDm={isDm} />
       </section>
 
       <nav className="campaign-nav fixed bottom-0 left-0 right-0 z-50 border-t px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 sm:px-4 sm:pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pt-3">

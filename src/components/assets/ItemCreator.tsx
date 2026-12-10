@@ -8,7 +8,7 @@ import { ItemCharacterTest } from '@/components/assets/ItemCharacterTest';
 import { ItemDesignEffects } from '@/components/assets/ItemDesignEffects';
 import { ItemInspection } from '@/components/inventory/ItemInspection';
 import { InventorySlot } from '@/components/inventory/InventorySlot';
-import { POTION_PROPERTIES, POTION_QUALITIES, POTION_STRENGTHS } from '@/components/inventory/ItemEditorFields';
+import { POTION_PROPERTIES, POTION_QUALITIES, POTION_STRENGTHS } from '@/lib/utils/potions';
 import { Button } from '@/components/ui/Button';
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
@@ -41,7 +41,7 @@ export function ItemCreator({
     return !instance && propertyKind==='stable' ? changeDesignType(value,'pet') : value;
   });
   const [recipient,setRecipient] = useState(destination?.characterId ?? '');
-  const [quantity,setQuantity] = useState('1');
+  const [quantity,setQuantity] = useState(() => String(instance?.quantity ?? 1));
   const [step,setStep] = useState<Step>('basic');
   const [extraAbilities,setExtraAbilities] = useState(false);
   const [loadedCharacters,setLoadedCharacters] = useState<Character[]>([]);
@@ -58,7 +58,7 @@ export function ItemCreator({
   const [original] = useState(stateKey);
   const hasChanges = original!==stateKey;
   const permanent = draft.persistence==='permanent';
-  const fixedProperty = Boolean(destination?.homeId);
+  const fixedProperty = Boolean(destination?.homeId || destination?.dmInventoryId);
   const editablePersistence = mode==='create' && !fixedProperty;
   const characters = (providedCharacters ?? loadedCharacters).filter(entry => entry.kind === 'player');
   const showEffects = eligibleDesignSlots(draft).length>0 || enhancementType(draft.type) || draft.type==='potion'
@@ -67,9 +67,9 @@ export function ItemCreator({
   const stepIndex = path.indexOf(step);
   const stepQuantity = draft.quantityStep;
   const individual = !stackChoiceAllowed(draft.type) || !draft.stackable;
-  const enteredQuantity = individual ? 1 : Number(quantity);
-  const view = itemDesignView(draft, mode==='edit' && instance ? instance.quantity : enteredQuantity || 1,spells,instance);
-  const title = mode==='edit' ? 'Edit item' : mode==='duplicate' ? 'Duplicate item' : 'Create item';
+  const enteredQuantity = instance ? Number(quantity) : individual ? 1 : Number(quantity);
+  const view = itemDesignView(draft, enteredQuantity || 1,spells,instance);
+  const title = mode==='edit' ? (instance ? 'Edit individual item' : 'Edit catalog definition') : mode==='duplicate' ? 'Duplicate item' : 'Create item';
 
   useEffect(() => {
     if (providedCharacters) return;
@@ -129,7 +129,12 @@ export function ItemCreator({
     if (draft.properties.filter(line => line.trim()).length>24 || draft.properties.some(line => line.trim().length>160)) return 'Use up to 24 properties of 160 characters each.';
     if (draft.abilities?.some(ability => !ability.name.trim() || !ability.description.trim())) return 'Give every ability a name and description.';
     if (draft.effects?.some(effect => !Number.isFinite(effect.value) || Math.abs(effect.value)>10000 || Math.abs(effect.value*100-Math.round(effect.value*100))>1e-7)) return 'Use modifier values with up to two decimals between -10000 and 10000.';
-    if (mode==='edit') return '';
+    if (mode==='edit') {
+      if (instance && (!Number.isFinite(enteredQuantity) || enteredQuantity < stepQuantity || enteredQuantity > instance.quantity
+          || enteredQuantity % stepQuantity !== 0)) return 'Choose a valid quantity to edit.';
+      if (instance && individual && enteredQuantity > 1) return 'Choose one item when changing a stack into individual items.';
+      return '';
+    }
     if (!permanent && !recipient && !fixedProperty) return 'Choose a destination for this one-off item.';
     if ((recipient || fixedProperty) && (!Number.isFinite(enteredQuantity) || enteredQuantity<stepQuantity || enteredQuantity%stepQuantity!==0)) return `Enter a quantity in increments of ${stepQuantity}.`;
     return '';
@@ -137,16 +142,19 @@ export function ItemCreator({
 
   async function save() {
     if (busyRef.current) return;
+    if (instance && !hasChanges) { onClose(); return; }
     const invalid = validate();if (invalid) {setError(invalid);return;}
     const bound = mode==='edit' || fixedProperty || (recipient && recipient===destination?.characterId);
     const target = (recipient || fixedProperty || (mode==='edit' && instance))
-      ? { ...(bound ? destination : {}), characterId:recipient || undefined, quantity:enteredQuantity } : null;
+      ? { ...(bound ? destination : {}), characterId:recipient || undefined, quantity:enteredQuantity,
+        ...(instance ? { editQuantity: enteredQuantity } : {}) } : null;
     busyRef.current=true;setBusy(true);setError('');
     try {
       const response = await fetch('/api/assets/items/guided',{
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
           draft:{...itemDesignPayload(draft),...(source ? {expectedRevision:source.revision ?? 0} : {}),
+            ...(instance ? { expectedBookRevision: instance.bookRevision ?? 0 } : {}),
             ...(draft.type==='book' && !permanent && mode!=='edit' ? {bookData:resolveBook(draft.bookData,pagesFromBookContent(draft.notes))} : {})},
           destination:mode==='edit' && !instance ? null : target,
           catalogId:mode==='edit' ? source?.id : undefined,
@@ -247,7 +255,7 @@ export function ItemCreator({
             <label>Icon<SelectField aria-label="Icon" value={draft.visualIcon ?? ''} onChange={event => update({visualIcon:(event.target.value || undefined) as ItemType | undefined})}>
               <option value="">By item type</option>{ITEM_TYPES.map(type => <option key={type} value={type}>{itemTypeLabel(type)}</option>)}
             </SelectField></label>
-            {draft.type==='book' && !permanent && !instance && <BookEditor value={resolveBook(draft.bookData,pagesFromBookContent(draft.notes))} onChange={bookData => update({bookData})} />}
+            {draft.type==='book' && !permanent && <BookEditor value={resolveBook(draft.bookData,pagesFromBookContent(draft.notes))} onChange={bookData => update({bookData})} />}
           </>}
           {step==='review' && <>
             {characterError && <p role="alert" className="text-sm text-[var(--red)]">{characterError}</p>}
@@ -260,7 +268,13 @@ export function ItemCreator({
               {(fixedProperty || recipient) && !individual && <label>Quantity<TextField aria-label="Quantity" type="number" min={stepQuantity} step={stepQuantity} value={quantity} onChange={event => setQuantity(event.target.value)} /></label>}
               {draft.type==='pet' && recipient && <p className="text-sm text-[var(--muted)]">Goes to the recipient’s local stable.</p>}
             </section>}
-            {mode==='edit' && <p className="text-sm text-[var(--muted)]">{instance ? 'The item keeps its owner, quantity and placement.' : 'Existing linked copies keep their individual enhancements and enchantments.'}</p>}
+            {mode==='edit' && instance && instance.quantity>1 && <label className="grid gap-1 text-sm">Quantity to edit
+              <TextField aria-label="Quantity to edit" type="number" min={stepQuantity} max={instance.quantity} step={stepQuantity} value={quantity} onChange={event => setQuantity(event.target.value)} />
+              <span className="text-[var(--muted)]">{enteredQuantity < instance.quantity ? 'The edited quantity needs an empty slot. The rest of the stack is unchanged.' : `This change applies to all ${instance.quantity} in this stack.`}</span>
+            </label>}
+            {mode==='edit' && <p className="text-sm text-[var(--muted)]">{instance
+              ? instance.catalogItemId ? 'Changes affect only the selected quantity. The catalog definition stays shared and unchanged.' : 'Changes affect only this item.'
+              : 'Existing linked copies keep their individual enhancements and enchantments.'}</p>}
             <ItemCharacterTest draft={draft} characters={characters} classes={classes} instanceId={instance?.id} />
           </>}
         </div>

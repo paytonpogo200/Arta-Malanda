@@ -6,7 +6,6 @@ import { ArrowRightLeft, Coins, Gift, Loader2, PackageOpen, PawPrint, Plus, Refr
 import { ItemCreator } from '@/components/assets/ItemCreator';
 import { ItemInspection } from '@/components/inventory/ItemInspection';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
-import { EMPTY_ITEM_DRAFT, ItemEditorFields, draftFromInventoryItem, itemDraftPayload, type ItemDraft } from '@/components/inventory/ItemEditorFields';
 import { InventorySlot } from '@/components/inventory/InventorySlot';
 import { LoadoutPanel } from '@/components/inventory/LoadoutPanel';
 import { Button } from '@/components/ui/Button';
@@ -32,7 +31,7 @@ import {
 } from '@/features/inventory/itemDetails';
 import { rarityClass } from '@/lib/utils/rarity';
 import { signed } from '@/lib/utils/format';
-import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type ClassTemplate, type InventoryItem, type ItemCatalogEntry, type LoadoutModifierKey, type LoadoutSlot, type ShopVendor, type Spell, type WalletBalance } from '@/lib/types';
+import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, type Character, type ClassTemplate, type InventoryItem, type ItemCatalogEntry, type LoadoutSlot, type ShopVendor, type Spell, type WalletBalance } from '@/lib/types';
 
 type SlotTarget = {
   slot: number;
@@ -81,7 +80,7 @@ function firstOpenSlot(items: InventoryItem[], parentItemId: string | null, capa
   return null;
 }
 
-function isEmptyFlask(item: Pick<InventoryItem, 'name'> | Pick<ItemDraft, 'name'>) {
+function isEmptyFlask(item: Pick<InventoryItem, 'name'>) {
   return normalizeInventoryItemName(item.name) === 'empty flask';
 }
 
@@ -164,7 +163,8 @@ export function InventoryPanel({
   const [error, setError] = useState('');
   const [target, setTarget] = useState<string | null>(null);
   const [modal, setModal] = useState<SlotTarget | null>(null);
-  const [draft, setDraft] = useState<ItemDraft>(EMPTY_ITEM_DRAFT);
+  const [petName, setPetName] = useState('');
+  const [catalogQuantity, setCatalogQuantity] = useState(1);
   const [dropQuantity, setDropQuantity] = useState(1);
   const [catalog, setCatalog] = useState<ItemCatalogEntry[]>([]);
   const [spells, setSpells] = useState<Spell[]>([]);
@@ -174,8 +174,6 @@ export function InventoryPanel({
   const [wizard,setWizard] = useState<'create' | 'edit' | null>(null);
   const [catalogItemId, setCatalogItemId] = useState('');
   const selectedCatalogItem = catalog.find(entry => entry.id === catalogItemId);
-  const [enhanceOpen, setEnhanceOpen] = useState(false);
-  const [enhanceStat, setEnhanceStat] = useState<LoadoutModifierKey>('strength');
   const [houseRunes, setHouseRunes] = useState<InventoryItem[]>([]);
   const [nearbyWagons, setNearbyWagons] = useState<WagonStorage[]>([]);
   const [nearbyWagonItems, setNearbyWagonItems] = useState<InventoryItem[]>([]);
@@ -402,7 +400,6 @@ export function InventoryPanel({
       : catalog;
     return source.slice(0, 80);
   }, [catalog, catalogSearch]);
-  const sortedSpells = useMemo(() => [...spells].sort((a, b) => a.name.localeCompare(b.name)), [spells]);
   const availableRunes = useMemo<AvailableRune[]>(() => {
     if (!modal?.item || !canApplyRune(modal.item)) return [];
     const inventoryRunes = items
@@ -482,12 +479,11 @@ export function InventoryPanel({
   function openSlot(slot: number, parentItemId: string | null, item?: InventoryItem) {
     if (!item && !canAdd) return;
     setModal({ slot, parentItemId, item });
-    setDraft(item ? draftFromInventoryItem(item) : EMPTY_ITEM_DRAFT);
+    setPetName(item?.displayName ?? '');
+    setCatalogQuantity(1);
     setDropQuantity(item?.quantity ?? 1);
     setCatalogSearch('');
     setCatalogItemId('');
-    setEnhanceOpen(false);
-    setEnhanceStat('strength');
     setNotice('');
     const step = item ? quantityStepForItem(item) : 1;
     setTradeQuantity(step);
@@ -498,7 +494,7 @@ export function InventoryPanel({
 
   function chooseCatalogItem(item: ItemCatalogEntry) {
     setCatalogItemId(item.id);
-    setDraft({ ...EMPTY_ITEM_DRAFT, quantity: item.quantityStep });
+    setCatalogQuantity(item.quantityStep);
   }
 
   async function requestInventoryChange(url: string, init: RequestInit) {
@@ -561,22 +557,9 @@ export function InventoryPanel({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        catalogItemId, quantity: draft.quantity,
+        catalogItemId, quantity: catalogQuantity,
         parentItemId: modal.parentItemId,
         slotIndex: modal.slot
-      })
-    });
-  }
-
-  async function updateItem(event: FormEvent) {
-    event.preventDefault();
-    if (!modal?.item || !canAdd || !draft.name.trim()) return;
-    await requestInventoryChange(`/api/inventory/items/${modal.item.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name:draft.name,rarity:draft.rarity,
-        bookData:itemDraftPayload(draft).bookData,expectedBookRevision:draft.bookRevision ?? 0
       })
     });
   }
@@ -584,9 +567,9 @@ export function InventoryPanel({
   async function savePetDisplayName(event: FormEvent) {
     event.preventDefault();
     if (!modal?.item || modal.item.type !== 'pet' || !canManage) return;
-    const displayName = draft.displayName.trim();
+    const displayName = petName.trim();
     const optimisticItems = items.map((item) => item.id === modal.item!.id ? { ...item, displayName: displayName || undefined } : item);
-    setDraft({ ...draft, displayName });
+    setPetName(displayName);
     await patchItemState(modal.item.id, { displayName: displayName || null }, optimisticItems);
   }
 
@@ -1127,22 +1110,6 @@ export function InventoryPanel({
     } finally {
       setSaving(false);
     }
-  }
-
-  function renderItemDraftControls() {
-    return (
-      <ItemEditorFields
-        classes={classes}
-        draft={draft}
-        spells={sortedSpells}
-        quantityStep={quantityStepForItem(draft)}
-        enhanceOpen={enhanceOpen}
-        enhanceStat={enhanceStat}
-        onDraftChange={setDraft}
-        onEnhanceOpenChange={setEnhanceOpen}
-        onEnhanceStatChange={setEnhanceStat}
-      />
-    );
   }
 
   function renderTargetSelect() {
@@ -1862,8 +1829,8 @@ export function InventoryPanel({
                       <span className="mb-1 block text-[10px] font-black uppercase text-[var(--muted)]">Pet display name</span>
                       <TextField
                         placeholder={modal.item.name}
-                        value={draft.displayName}
-                        onChange={(event) => setDraft({ ...draft, displayName: event.target.value })}
+                        value={petName}
+                        onChange={(event) => setPetName(event.target.value)}
                       />
                     </label>
                     <Button variant="secondary" disabled={saving}>Save pet name</Button>
@@ -1957,14 +1924,8 @@ export function InventoryPanel({
                   </Button>
                 </div>
               )}
-              {!isRecovering && modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type!=='book' && (
-                <Button type="button" className="w-full" onClick={() => setWizard('edit')}>Edit item</Button>
-              )}
-              {!isRecovering && modal.source !== 'wagon' && canAdd && !modal.item.catalogItemId && modal.item.type==='book' && (
-                <form onSubmit={updateItem} className="grid gap-3 rounded-2xl border border-[var(--line)] bg-black/10 p-3 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:pb-3">
-                  {renderItemDraftControls()}
-                  <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={!draft.name.trim() || saving}>Save item</Button>
-                </form>
+              {!isRecovering && canAdd && (
+                <Button type="button" className="w-full" onClick={() => setWizard('edit')}>Edit individual item</Button>
               )}
             </div>
           ) : (
@@ -2017,7 +1978,7 @@ export function InventoryPanel({
               )}
 
               {selectedCatalogItem &&
-                <label className="grid gap-1 text-sm">Quantity<NumberInput aria-label="Catalog quantity" min={selectedCatalogItem.quantityStep} max={!selectedCatalogItem.stackable || ['storage','pet','book','spell book'].includes(selectedCatalogItem.type) ? 1 : undefined} step={selectedCatalogItem.quantityStep} value={draft.quantity} onValueChange={quantity => setDraft(current => ({ ...current,quantity }))} /></label>}
+                <label className="grid gap-1 text-sm">Quantity<NumberInput aria-label="Catalog quantity" min={selectedCatalogItem.quantityStep} max={!selectedCatalogItem.stackable || ['storage','pet','book','spell book'].includes(selectedCatalogItem.type) ? 1 : undefined} step={selectedCatalogItem.quantityStep} value={catalogQuantity} onValueChange={setCatalogQuantity} /></label>}
               <Button variant="primary" className="sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 shadow-[0_-14px_28px_rgba(10,4,1,.55)] sm:bottom-0" disabled={saving || !selectedCatalogItem}>Add item</Button>
             </form>
           )}
@@ -2026,7 +1987,7 @@ export function InventoryPanel({
       {modal && wizard && <ItemCreator mode={wizard} instance={wizard==='edit' ? modal.item : undefined} initialPersistence="one-off"
         destination={{characterId:character.id,parentItemId:modal.parentItemId,slotIndex:modal.slot}}
         classes={classes} spells={spells} characters={tradeCharacters ?? [character]} onClose={() => setWizard(null)}
-        onSaved={() => { setWizard(null);setModal(null);void loadInventory(false); }} />}
+        onSaved={() => { setWizard(null);setModal(null);void loadInventory(false);void loadWagons(); }} />}
       {spellBookCastModal && (
         <Modal title="Use Peaceful Restoration" onClose={() => setSpellBookCastModal(null)}>
           <div className="grid gap-3">

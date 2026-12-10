@@ -2282,6 +2282,9 @@ returns boolean language sql stable set search_path = public as $$
       select case when p_enchant then c.can_be_enchanted else c.can_be_enhanced end
       from public.item_catalog c where c.id = p_item.item_catalog_id
     )
+    when p_item.is_independent_item and (p_item.modifiers->'itemDetails') ?
+      (case when p_enchant then 'canBeEnchanted' else 'canBeEnhanced' end) then
+      (p_item.modifiers #>> array['itemDetails',case when p_enchant then 'canBeEnchanted' else 'canBeEnhanced' end])::boolean
     when p_item.is_independent_item then lower(coalesce(p_item.material,'')) = 'mythril' and
       (case when p_enchant then p_item.item_type in ('weapon','shield','tool')
        else p_item.item_type in ('weapon','shield','armor','tool') end)
@@ -2402,6 +2405,8 @@ create table if not exists public.household_item_effects (
 );
 alter table public.household_item_effects enable row level security;
 revoke all on public.household_item_effects from public, anon, authenticated;
+create index if not exists inventory_household_effect_origin_idx
+  on public.inventory_items ((modifiers->>'householdEffectOrigin')) where modifiers ? 'householdEffectOrigin';
 
 create or replace function public.household_stat_bonuses(p_owner_user_id uuid)
 returns table(stat text, flat integer)
@@ -2420,8 +2425,10 @@ begin
       left join public.storage_properties fixed on fixed.id = item.property_id
       left join public.characters carrier on carrier.id = item.character_id
       left join public.inventory_items mobile on mobile.id = public.inventory_portable_property_root(item.parent_item_id)
-      where item.item_catalog_id = definition.item_catalog_id
+      where (item.item_catalog_id = definition.item_catalog_id
+        or (item.modifiers ? 'householdEffectOrigin' and item.modifiers->>'householdEffectOrigin' = definition.item_catalog_id::text))
         and item.loadout_slot is null
+        and fixed.property_kind is distinct from 'dm_inventory'
         and coalesce(fixed.owner_user_id, carrier.owner_user_id) = p_owner_user_id
         and case when mobile.id is null then fixed.property_kind = 'house'
           else public.portable_property_kind(mobile.item_name, mobile.item_type) = 'house'
@@ -3460,6 +3467,44 @@ drop function if exists public.add_character_inventory_item(text, uuid, uuid, in
 drop function if exists public.add_character_inventory_item(text, uuid, uuid, int, text, text, text, numeric, boolean, int, jsonb, text, text, int, boolean, text, text, text, text);
 drop function if exists public.add_character_inventory_item(text, uuid, uuid, int, text, text, text, numeric, boolean, int, jsonb, text, text, int, boolean, text, text, text, text, boolean);
 
+create or replace function public.new_catalog_inventory_item(p_catalog_id uuid)
+returns public.inventory_items language plpgsql set search_path=public,pg_temp as $$
+declare
+  v_catalog public.item_catalog;
+  v_item public.inventory_items;
+  v_defaults jsonb;
+begin
+  select * into v_catalog from public.item_catalog where id=p_catalog_id and is_active for share;
+  if not found or v_catalog.item_type='currency' then raise exception 'Choose an active inventory item from the catalog.'; end if;
+  v_defaults := v_catalog.default_modifiers->'grantDefaults';
+  v_item.item_catalog_id := v_catalog.id;
+  v_item.item_name := v_catalog.item_name;
+  v_item.item_type := v_catalog.item_type;
+  v_item.rarity := v_catalog.rarity;
+  v_item.material := v_catalog.material;
+  v_item.is_storage := v_catalog.item_type='storage';
+  v_item.is_accessory := v_catalog.item_type='accessory';
+  v_item.storage_capacity := v_catalog.storage_capacity;
+  v_item.is_two_handed := v_catalog.is_two_handed;
+  v_item.potion_strength := v_defaults->>'potionStrength';
+  v_item.potion_property := v_defaults->>'potionProperty';
+  v_item.potion_quality := nullif(v_defaults->>'potionQuality','');
+  if v_item.item_type='potion' then
+    v_item.potion_strength := coalesce(v_item.potion_strength, public.potion_strength_from_name(v_item.item_name));
+    v_item.potion_property := coalesce(v_item.potion_property, public.potion_property_from_name(v_item.item_name));
+    v_item.potion_quality := case when v_item.potion_property in ('Healing','Mana Regen') then null
+      else coalesce(v_item.potion_quality, public.potion_quality_from_name(v_item.item_name)) end;
+  end if;
+  v_item.enhancement_count := jsonb_array_length(coalesce(v_defaults->'enhancements','[]'::jsonb));
+  v_item.enchantment := case when v_defaults ? 'spellId' then
+    (select name from public.spell_catalog where id=(v_defaults->>'spellId')::uuid) end;
+  v_item.modifiers := public.item_starting_enhancement_modifiers(v_defaults);
+  v_item.is_independent_item := false;
+  return v_item;
+end
+$$;
+revoke execute on function public.new_catalog_inventory_item(uuid) from public,anon,authenticated;
+
 create or replace function public.add_character_inventory_item(
   p_session_token text,
   p_character_id uuid,
@@ -3515,7 +3560,7 @@ declare
   v_potion_quality text;
   v_item_description text := left(trim(coalesce(p_item_description, '')), 1500);
   v_pet jsonb;
-  v_defaults jsonb;
+  v_template public.inventory_items;
 begin
   select * into v_profile from public.profile_from_campaign_session(p_session_token);
   if v_profile.id is null then raise exception 'Invalid or expired session.'; end if;
@@ -3523,26 +3568,23 @@ begin
   v_character := public.assert_inventory_access(v_profile, p_character_id, true);
 
   if p_catalog_item_id is not null then
-    select * into v_catalog from public.item_catalog where id = p_catalog_item_id and is_active for share;
-    if not found or v_catalog.item_type = 'currency' then raise exception 'Choose an active inventory item from the catalog.'; end if;
-    if v_catalog.item_type = 'storage' and p_parent_item_id is not null then raise exception 'Choose a root slot for this storage item.'; end if;
-    v_item_name := v_catalog.item_name;
+    v_template := public.new_catalog_inventory_item(p_catalog_item_id);
+    if v_template.is_storage and p_parent_item_id is not null then raise exception 'Choose a root slot for this storage item.'; end if;
+    v_item_name := v_template.item_name;
     v_item_description := '';
-    p_item_type := v_catalog.item_type;
-    p_rarity := v_catalog.rarity::text;
-    p_material := v_catalog.material;
-    p_is_storage := p_item_type = 'storage';
-    p_is_two_handed := v_catalog.is_two_handed;
-    v_defaults := v_catalog.default_modifiers->'grantDefaults';
-    p_potion_strength := v_defaults->>'potionStrength';
-    p_potion_property := v_defaults->>'potionProperty';
-    p_potion_quality := v_defaults->>'potionQuality';
-    v_is_accessory := v_catalog.item_type = 'accessory';
-    v_storage_capacity := v_catalog.storage_capacity;
-    v_enhancement_count := jsonb_array_length(coalesce(v_defaults->'enhancements','[]'::jsonb));
-    p_enchantment := case when v_defaults ? 'spellId' then
-      (select name from public.spell_catalog where id=(v_defaults->>'spellId')::uuid) end;
-    p_modifiers := public.item_starting_enhancement_modifiers(v_defaults);
+    p_item_type := v_template.item_type;
+    p_rarity := v_template.rarity::text;
+    p_material := v_template.material;
+    p_is_storage := v_template.is_storage;
+    p_is_two_handed := v_template.is_two_handed;
+    p_potion_strength := v_template.potion_strength;
+    p_potion_property := v_template.potion_property;
+    p_potion_quality := v_template.potion_quality;
+    v_is_accessory := v_template.is_accessory;
+    v_storage_capacity := v_template.storage_capacity;
+    v_enhancement_count := v_template.enhancement_count;
+    p_enchantment := v_template.enchantment;
+    p_modifiers := v_template.modifiers;
     p_independent := false;
   elsif not coalesce(p_independent,false) then
     select * into v_catalog from public.item_catalog
@@ -3598,7 +3640,7 @@ begin
   v_item.modifiers := v_modifiers;
   v_item.is_storage := coalesce(p_is_storage,false);
   v_quantity := public.assert_inventory_item_quantity(v_item,v_quantity);
-  if p_catalog_item_id is not null and (not v_catalog.is_stackable or v_item_type in ('pet','storage','book','spell book'))
+  if p_catalog_item_id is not null and not public.inventory_item_stack_policy(v_item)
      and v_quantity <> 1 then raise exception 'Grant this item one at a time.'; end if;
   if v_item.is_independent_item and v_modifiers ? 'itemDetails'
      and not public.inventory_item_stack_policy(v_item) and v_quantity <> 1 then

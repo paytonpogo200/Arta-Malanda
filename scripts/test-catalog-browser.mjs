@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { chromium } from 'playwright';
+import sharp from 'sharp';
 import { loadSource } from './test-support/load-project-source.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -18,6 +19,7 @@ const previousEnv = fs.existsSync(generatedEnv) ? fs.readFileSync(generatedEnv) 
 const origin = '127.0.0.1';
 const db = new PGlite({ extensions: { citext, pgcrypto } });
 const token = 'catalog-browser-local-dm';
+const playerToken = 'catalog-browser-local-player';
 const listen = (server) => new Promise((resolve, reject) => server.once('error', reject).listen(0, origin, resolve));
 const close = (server) => new Promise((resolve) => server.close(resolve));
 let browser, next, api, stdout = '', createdFixture = false;
@@ -31,6 +33,13 @@ try {
     select id,encode(extensions.digest($1::text,'sha256'),'hex') from dm`, [token]);
   const mageCharacter = (await db.query(`insert into public.characters(name,class_key,class_name,inventory_slots,max_hp,current_hp,attributes)
     values ('Test Mage','mage','Mage',10,100,80,'{"intelligence":20}') returning id`)).rows[0].id;
+  const giftRecipient = (await db.query(`with player as (
+    insert into public.profiles(username,display_name,password_hash,role)
+      values('browserplayer','Browser Player',repeat('p',30),'player') returning id
+  ), session as (insert into public.app_sessions(profile_id,token_hash)
+    select id,encode(extensions.digest($1::text,'sha256'),'hex') from player)
+  insert into public.characters(name,owner_user_id,inventory_slots)
+    select 'Browser Recipient',id,8 from player returning id`,[playerToken])).rows[0].id;
   api = http.createServer(async (request, response) => {
     response.setHeader('Content-Type', 'application/json');
     try {
@@ -40,6 +49,15 @@ try {
       const name = request.url.split('/').at(-1);
       const json = (value) => value == null ? null : JSON.stringify(value);
       const rpc = {
+        get_campaign_session: ['select to_jsonb(s) data from public.get_campaign_session($1) s', []],
+        get_dashboard_state: ['select public.get_dashboard_state($1) data', []],
+        get_discovered_cities: ['select public.get_discovered_cities($1) data', []],
+        get_the_plot: ['select public.get_the_plot($1) data', []],
+        save_plot_objective: ['select public.save_plot_objective($1,$2,$3::jsonb) data', [args.p_id,json(args.p_details)]],
+        get_plot_image: ['select public.get_plot_image($1,$2,$3) data', [args.p_kind,args.p_revision]],
+        save_plot_image: ['select public.save_plot_image($1,$2,$3) data', [args.p_kind,args.p_image]],
+        get_dm_inventories: ['select public.get_dm_inventories($1,$2) data', [args.p_inventory]],
+        manage_dm_inventory: ['select public.manage_dm_inventory($1,$2,$3,$4::jsonb) data', [args.p_inventory,args.p_action,json(args.p_details)]],
         get_update_assets: ['select public.get_update_assets($1) data', []],
         get_character_ledger: ['select public.get_character_ledger($1) data', []],
         save_item_catalog_definition: ['select public.save_item_catalog_definition($1,$2,$3,$4::jsonb) data',
@@ -54,7 +72,7 @@ try {
       }[name];
       const result = rpc && await db.query(rpc[0], [args.p_session_token, ...rpc[1]]);
       if (!result) throw new Error(`Unmocked transport: ${name}`);
-      response.end(JSON.stringify(result.rows[0].data));
+      response.end(JSON.stringify(result.rows[0]?.data ?? null));
     } catch (error) {
       response.statusCode = 400;
       response.end(JSON.stringify({ message: error.message, code: error.code ?? 'P0001' }));
@@ -300,8 +318,123 @@ try {
   await page.getByRole('button',{name:'Import History'}).click();
   await dialog.getByRole('button',{name:'Original upload'}).waitFor();
   await dialog.getByRole('button',{name:'Before update'}).waitFor();
+  await dialog.getByRole('button',{name:'Close'}).click();
+  await page.setViewportSize({width:1280,height:900});
+  await page.getByRole('button',{name:'Campaign fixture'}).click();
+  const plot = page.getByRole('button',{name:'The Plot',exact:true});
+  const plotBox = await plot.boundingBox();
+  const navBox = await page.locator('nav.campaign-nav').boundingBox();
+  assert.ok(plotBox && navBox && plotBox.x<30 && plotBox.y>navBox.y-160 && plotBox.y+plotBox.height<=navBox.y);
+  await plot.click();
+  await dialog.getByRole('heading',{name:'The Plot',exact:true}).waitFor();
+  async function addObjective(title, classification, order) {
+    await dialog.getByRole('button',{name:'Objective',exact:true}).click();
+    await dialog.getByLabel('Title',{exact:true}).fill(title);
+    await dialog.getByLabel('Classification').selectOption(classification);
+    await dialog.getByLabel('Display order').fill(String(order));
+    await dialog.getByLabel('Description').fill('The expedition returns before midnight.');
+    await dialog.getByRole('button',{name:'Save objective'}).click();
+    await dialog.getByText(title,{exact:true}).waitFor();
+  }
+  await addObjective('The Candlemaker','side',0);
+  await addObjective('Find the Gate','main',20);
+  await addObjective('Survey the Road','main',10);
+  assert.deepEqual(await dialog.locator('li strong').allTextContents(),['Survey the Road','Find the Gate','The Candlemaker']);
+  await dialog.getByRole('button',{name:'Edit Find the Gate'}).click();
+  await dialog.getByLabel('Completed',{exact:true}).check();
+  await dialog.getByRole('button',{name:'Save objective'}).click();
+  await dialog.getByText('Find the Gate',{exact:true}).waitFor({state:'hidden'});
+  await dialog.getByLabel('Show completed').check();
+  await dialog.getByText('Find the Gate',{exact:true}).waitFor();
+
+  await dialog.getByRole('button',{name:'Artwork',exact:true}).click();
+  async function sendArtwork(label, width, height) {
+    const pixels = Buffer.alloc(width*height*4);
+    for (let y=3; y<height-3; y++) for (let x=3; x<width-3; x++) {
+      const offset=(y*width+x)*4;
+      pixels.set([130,91,48,255],offset);
+    }
+    const buffer=await sharp(pixels,{raw:{ width,height,channels:4 }}).png().toBuffer();
+    await dialog.getByLabel(label,{exact:true}).setInputFiles({name:'art.png',mimeType:'image/png',buffer});
+  }
+  await sendArtwork('Floating button image',48,48);
+  await plot.locator('img').waitFor();
+  const iconSrc=await plot.locator('img').getAttribute('src');
+  await sendArtwork('NPC portrait',40,65);
+  const npc=dialog.getByAltText('Portrait of The Plot');
+  await npc.waitFor();
+  assert.ok(await npc.evaluate(node=>{
+    const frame=node.parentElement.getBoundingClientRect(), image=node.getBoundingClientRect();
+    return image.top>=frame.top && image.bottom<=frame.bottom && getComputedStyle(node).objectFit==='contain';
+  }));
+  assert.equal(await plot.locator('img').getAttribute('src'),iconSrc);
+  assert.notEqual(await npc.getAttribute('src'),iconSrc);
+  for (const image of [plot.locator('img'),npc]) {
+    assert.equal(await image.evaluate(async node=>{
+      await node.decode();const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;
+      const ctx=canvas.getContext('2d');ctx.drawImage(node,0,0,32,32);
+      return ctx.getImageData(0,0,1,1).data[3]===0 && ctx.getImageData(16,16,1,1).data[3]===255;
+    }),true,'uploaded artwork should retain alpha');
+  }
+  await page.screenshot({path:path.join(screenshots,'plot-desktop.png')});
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  await page.getByRole('button',{name:'DM Inventories',exact:true}).click();
+  await dialog.getByRole('heading',{name:'DM Inventories'}).waitFor();
+  async function createInventory(name) {
+    await dialog.getByRole('button',{name:'Inventory',exact:true}).click();
+    await dialog.getByLabel('Inventory name').fill(name);
+    await dialog.getByLabel('Slots',{exact:true}).fill('6');
+    await dialog.getByRole('button',{name:'Save inventory'}).click();
+    await dialog.getByRole('heading',{name,exact:true}).waitFor();
+  }
+  await createInventory('Quest Rewards');
+  await createInventory('Royal Stock');
+  await dialog.getByRole('button',{name:'Previous inventory'}).click();
+  await dialog.getByRole('heading',{name:'Quest Rewards'}).waitFor();
+  await dialog.locator('.inventory-slot').first().click();
+  await dialog.getByLabel('Search item catalog').fill('Dragonscale Shield');
+  await dialog.getByRole('button',{name:/Dragonscale Shield/}).click();
+  await dialog.getByRole('button',{name:'Add catalog item'}).click();
+  await dialog.locator('.inventory-slot').filter({hasText:'Dragonscale Shield'}).click();
+  await dialog.getByText(/\+2\s*Vitality/).waitFor();
+  await dialog.getByText(/\+3\s*Magic Resist/).waitFor();
+  await dialog.getByRole('button',{name:'Edit individual item'}).click();
+  await dialog.getByRole('heading',{name:'Edit individual item'}).waitFor();
+  await step(/Review/);
+  await dialog.getByRole('button',{name:'Save changes'}).click();
+  await dialog.getByRole('heading',{name:'Dragonscale Shield'}).waitFor();
+  assert.equal((await db.query("select count(*)::int count from public.inventory_items where item_name='Dragonscale Shield' and item_catalog_id is not null")).rows[0].count,1);
+  await dialog.getByRole('button',{name:'Gift item'}).click();
+  await dialog.getByLabel('Recipient',{exact:true}).selectOption(giftRecipient);
+  await dialog.getByRole('button',{name:'Review gift'}).click();
+  await dialog.getByRole('button',{name:'Confirm gift'}).click();
+  await dialog.getByText(/sent to Browser Recipient/).waitFor();
+  assert.equal((await db.query("select count(*)::int count from public.inventory_items where item_name='Dragonscale Shield' and character_id=$1",[giftRecipient])).rows[0].count,1);
+  await page.setViewportSize({width:360,height:740});
+  await page.screenshot({path:path.join(screenshots,'dm-inventories-mobile.png')});
+  assert.ok(await dialog.locator('.modal-panel').evaluate(el=>el.getBoundingClientRect().right<=innerWidth && el.scrollWidth<=el.clientWidth));
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+
+  const playerContext=await browser.newContext({viewport:{width:360,height:740}});
+  await playerContext.addCookies([{name:'arta_campaign_session',value:playerToken,url:base}]);
+  const playerPage=await playerContext.newPage();
+  await playerPage.goto(url);
+  await playerPage.getByRole('button',{name:'Campaign fixture'}).click();
+  await playerPage.getByRole('button',{name:'The Plot',exact:true}).click();
+  const playerPlot=playerPage.getByRole('dialog');
+  await playerPlot.getByText('Survey the Road',{exact:true}).waitFor();
+  assert.equal(await playerPage.getByRole('button',{name:'DM Inventories',exact:true}).count(),0);
+  assert.equal(await playerPlot.getByRole('button',{name:'Artwork',exact:true}).count(),0);
+  assert.equal(await playerPlot.getByRole('button',{name:'Edit Survey the Road',exact:true}).count(),0);
+  assert.equal(await playerPlot.getByAltText('Portrait of The Plot').count(),1);
+  assert.equal((await playerContext.request.get(`${base}/api/dm-inventories`)).status(),403);
+  assert.equal((await playerContext.request.post(`${base}/api/plot`,{data:{details:{title:'Not allowed',description:'',classification:'main',order:0}}})).status(),403);
+  assert.equal((await playerContext.request.delete(`${base}/api/plot/images/portrait`)).status(),403);
+  assert.ok(await playerPlot.locator('.modal-panel').evaluate(el=>el.getBoundingClientRect().right<=innerWidth && el.scrollWidth<=el.clientWidth));
+  await playerPage.screenshot({path:path.join(screenshots,'plot-player-mobile.png')});
+  await playerContext.close();
   assert.deepEqual(errors, []);
-  console.log('Catalog and workbook browser passed: guided editing, grants, live testing, workbook export, import review, confirmation, history, and mobile bounds.');
+  console.log('Catalog, workbook, Plot and DM inventory browser checks passed on desktop and mobile.');
 } catch (error) {
   console.error(stdout);
   throw error;

@@ -7,7 +7,7 @@ import type { BookData } from '@/features/books/content';
 
 export type Persistence = 'permanent' | 'one-off';
 export type ItemDestination = {
-  characterId?: string; homeId?: string; homeSource?: 'static' | 'mobile';
+  characterId?: string; homeId?: string; homeSource?: 'static' | 'mobile'; dmInventoryId?: string;
   ownerUserId?: string; actorCharacterId?: string;
   parentItemId?: string | null; slotIndex?: number; quantity?: number; label?: string;
 };

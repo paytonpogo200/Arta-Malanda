@@ -1,5 +1,25 @@
 import type { InventoryItem, MarketProduct } from '@/lib/types';
 
+export const POTION_STRENGTHS = ['Lesser', 'Greater', 'Greatest'];
+export const POTION_QUALITIES = ['Shoddy', 'Basic', 'Fine', 'Strong', 'Enriched'];
+export const POTION_PROPERTIES = [
+  { key: 'Healing', label: 'Healing' },
+  { key: 'Speed', label: 'Swiftness' },
+  { key: 'Agility', label: 'Agility' },
+  { key: 'Strength', label: 'Strength' },
+  { key: 'Sorcery', label: 'Sorcery' },
+  { key: 'Mana Regen', label: 'Mana' },
+  { key: 'Luck', label: 'Luck' },
+  { key: 'Antidote', label: 'Antidote' },
+  { key: 'Warming', label: 'Warming' },
+  { key: 'Cooling', label: 'Cooling' },
+  { key: 'Night-Eye', label: 'Night-Eye' },
+  { key: 'Thickskin', label: 'Thickskin' },
+  { key: 'Clear-Mind', label: 'Clear-Mind' },
+  { key: 'Wake-Up', label: 'Wake-Up' },
+  { key: 'Clotting', label: 'Clotting' }
+];
+
 type PotionLike = Pick<InventoryItem, 'name' | 'type' | 'potionStrength' | 'potionProperty' | 'potionQuality'> | Pick<MarketProduct, 'name' | 'type'>;
 
 const PROPERTY_ALIASES: Record<string, string> = {
