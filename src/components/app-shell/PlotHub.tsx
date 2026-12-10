@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Check, ImagePlus, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
+import { Check, Compass, Flag, ImagePlus, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
+import { PlotPortrait } from '@/components/app-shell/PlotPortrait';
 import { Button } from '@/components/ui/Button';
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
@@ -18,11 +19,6 @@ const artwork = [['icon', 'Floating button image'], ['portrait', 'NPC portrait']
 const emptyPlot: Plot = { objectives: [], images: {} };
 const imageSource = (kind: ImageKind, revision: string) => `/api/plot/images/${kind}?v=${encodeURIComponent(revision)}`;
 
-function PlotImage({ kind, revision, className }: { kind: ImageKind; revision: string; className: string }) {
-  // eslint-disable-next-line @next/next/no-img-element -- Versioned private artwork is optimized at upload.
-  return <img src={imageSource(kind, revision)} alt={kind === 'portrait' ? 'Portrait of The Plot' : ''} className={className} />;
-}
-
 export function PlotHub({ isDm }: { isDm: boolean }) {
   const [plot, setPlot] = useState<Plot>(emptyPlot);
   const [open, setOpen] = useState(false);
@@ -34,6 +30,7 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const pending = useRef(false);
+  const entriesPane = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(async () => {
     if (pending.current) return;
@@ -66,9 +63,10 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
     }
   }
 
-  function newObjective() {
+  function openEditor(item?: Objective) {
     const order = Math.min(10000, Math.max(0, ...plot.objectives.filter(item => item.classification === 'main').map(item => item.order)) + 10);
-    setDraft({ id: '', title: '', description: '', classification: 'main', completed: false, order });
+    setDraft(item ? { ...item } : { id: '', title: '', description: '', classification: 'main', completed: false, order });
+    entriesPane.current?.scrollTo({ top: 0 });
   }
 
   async function saveObjective(event: FormEvent) {
@@ -92,21 +90,28 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
     <button type="button" title="The Plot" aria-label="The Plot"
       className="fixed bottom-[var(--bottom-nav-space)] left-3 z-40 grid h-12 w-12 place-items-center overflow-hidden rounded-full border border-[var(--brass)] bg-[#242019] text-[var(--brass)] shadow-lg hover:bg-[#362b20] focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-[var(--brass)] sm:left-5 sm:h-14 sm:w-14"
       onClick={() => { setOpen(true); void refresh(); }}>
-      {plot.images.icon ? <PlotImage kind="icon" revision={plot.images.icon} className="h-full w-full object-contain" /> : <ScrollText size={23} />}
+      {plot.images.icon ? (
+        // eslint-disable-next-line @next/next/no-img-element -- Authenticated artwork is resized on upload.
+        <img src={imageSource('icon', plot.images.icon)} alt="" className="h-full w-full object-contain" />
+      ) : <ScrollText size={23} />}
     </button>
-    {open && <Modal size="wide" title="The Plot" onClose={close}>
-      <div className="grid min-w-0 gap-5 sm:grid-cols-[minmax(0,0.75fr)_minmax(0,1.6fr)]">
-        <div className="relative grid h-32 place-items-center overflow-hidden rounded-lg border border-[var(--line)] bg-[#201d17] text-[var(--brass)]/75 sm:sticky sm:top-0 sm:h-[min(24rem,50dvh)]">
-          {plot.images.portrait ? <PlotImage kind="portrait" revision={plot.images.portrait} className="absolute inset-0 h-full w-full object-contain p-2" /> : <ScrollText size={44} />}
-        </div>
-        <div className="grid min-w-0 content-start gap-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+    {open && <Modal size="journal" title="The Plot" onClose={close}>
+      <div className="plot-journal" data-has-portrait={Boolean(plot.images.portrait)}>
+        {plot.images.portrait && <div className="plot-journal-portrait">
+          <PlotPortrait key={plot.images.portrait} src={imageSource('portrait', plot.images.portrait)} />
+        </div>}
+        <div className="plot-journal-content">
+          <div className="plot-journal-tools">
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showCompleted} onChange={event => setShowCompleted(event.target.checked)} /> Show completed</label>
             {isDm && <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled={busy} variant="secondary" aria-expanded={settings} onClick={() => setSettings(value => !value)}><ImagePlus className="mr-1 inline" size={16} /> Artwork</Button>
-              <Button type="button" disabled={busy} variant="primary" onClick={newObjective}><Plus className="mr-1 inline" size={16} /> Objective</Button>
+              <Button type="button" disabled={busy} variant="secondary" aria-expanded={settings} onClick={() => {
+                setSettings(value => !value);
+                if (!settings) entriesPane.current?.scrollTo({ top: 0 });
+              }}><ImagePlus className="mr-1 inline" size={16} /> Artwork</Button>
+              <Button type="button" disabled={busy} variant="primary" onClick={() => openEditor()}><Plus className="mr-1 inline" size={16} /> Objective</Button>
             </div>}
           </div>
+          <div ref={entriesPane} className="plot-journal-entries thin-scrollbar" role="region" aria-label="Quest objectives" tabIndex={0}>
           {error && <p role="alert" className="break-words text-sm text-[var(--red)]">{error}</p>}
           {isDm && settings && <section aria-label="Plot artwork" className="grid gap-3 border-y border-[var(--line)] py-3">
             {artwork.map(([kind, label]) => <div key={kind} className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
@@ -133,19 +138,21 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
           </form>}
           {sections.map(([key, name]) => {
             const entries = plot.objectives.filter(item => item.classification === key && (showCompleted || !item.completed));
-            return <section key={key} aria-label={name}>
-              <h4 className={`mb-2 border-b border-[var(--line)] pb-2 text-lg font-black ${key === 'main' ? 'text-[var(--brass)]' : 'text-[var(--paper)]'}`}>{name}</h4>
-              {entries.length ? <ul className="divide-y divide-[var(--line)]">{entries.map(item => <li key={item.id} className="grid gap-2 py-3">
-                <div className="flex min-w-0 items-start gap-2">
-                  <strong className="min-w-0 flex-1 [overflow-wrap:anywhere]">{item.title}</strong>
-                  {item.completed && <span className="flex shrink-0 items-center gap-1 text-xs font-bold text-[var(--teal)]"><Check size={14} /> Completed</span>}
-                  {isDm && <div className="flex shrink-0 gap-1">
-                    <Button type="button" variant="ghost" disabled={busy} className="p-2" title="Edit objective" aria-label={`Edit ${item.title}`} onClick={() => setDraft({ ...item })}><Pencil size={15} /></Button>
+            const QuestIcon = key === 'main' ? Compass : Flag;
+            return <section key={key} aria-label={name} className={`plot-quest-group plot-quest-group--${key}`}>
+              <h4 className="plot-quest-section-title">{name}</h4>
+              {entries.length ? <ul className="grid gap-3">{entries.map(item => <li key={item.id} className="plot-quest" data-completed={item.completed}>
+                <span className="plot-quest-icon" aria-hidden="true"><QuestIcon size={19} /></span>
+                <div className="plot-quest-copy">
+                  <strong>{item.title}</strong>
+                  {item.completed && <span className="plot-quest-completed"><Check size={13} /> Completed</span>}
+                  {item.description && <p>{item.description}</p>}
+                </div>
+                  {isDm && <div className="plot-quest-actions">
+                    <Button type="button" variant="ghost" disabled={busy} className="p-2" title="Edit objective" aria-label={`Edit ${item.title}`} onClick={() => openEditor(item)}><Pencil size={15} /></Button>
                     <Button type="button" variant="ghost" disabled={busy} className="p-2" title="Remove objective" aria-label={`Remove ${item.title}`} onClick={() => setRemoving(item.id)}><Trash2 size={15} /></Button>
                   </div>}
-                </div>
-                {item.description && <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--muted)] [overflow-wrap:anywhere]">{item.description}</p>}
-                {isDm && removing === item.id && <div className="flex flex-wrap gap-2">
+                {isDm && removing === item.id && <div className="col-span-full flex flex-wrap gap-2">
                   <Button type="button" disabled={busy} onClick={() => setRemoving(null)}>Keep objective</Button>
                   <Button type="button" variant="danger" disabled={busy} onClick={async () => {
                     if (await mutate('/api/plot', campaignJson({ id: item.id, details: null }))) {
@@ -156,6 +163,7 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
               </li>)}</ul> : <p className="py-2 text-sm text-[var(--muted)]">No {showCompleted ? '' : 'active '}objectives.</p>}
             </section>;
           })}
+          </div>
         </div>
       </div>
     </Modal>}

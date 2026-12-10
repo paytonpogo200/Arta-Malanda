@@ -327,12 +327,12 @@ try {
   assert.ok(plotBox && navBox && plotBox.x<30 && plotBox.y>navBox.y-160 && plotBox.y+plotBox.height<=navBox.y);
   await plot.click();
   await dialog.getByRole('heading',{name:'The Plot',exact:true}).waitFor();
-  async function addObjective(title, classification, order) {
+  async function addObjective(title, classification, order, description = 'The expedition returns before midnight.') {
     await dialog.getByRole('button',{name:'Objective',exact:true}).click();
     await dialog.getByLabel('Title',{exact:true}).fill(title);
     await dialog.getByLabel('Classification').selectOption(classification);
     await dialog.getByLabel('Display order').fill(String(order));
-    await dialog.getByLabel('Description').fill('The expedition returns before midnight.');
+    await dialog.getByLabel('Description').fill(description);
     await dialog.getByRole('button',{name:'Save objective'}).click();
     await dialog.getByText(title,{exact:true}).waitFor();
   }
@@ -340,6 +340,11 @@ try {
   await addObjective('Find the Gate','main',20);
   await addObjective('Survey the Road','main',10);
   assert.deepEqual(await dialog.locator('li strong').allTextContents(),['Survey the Road','Find the Gate','The Candlemaker']);
+  const panel = await dialog.locator('.modal-panel').boundingBox();
+  assert.ok(panel.width > 1160 && panel.height > 810 && panel.x >= 0 && panel.y >= 0);
+  const [mainBorder,sideBorder] = await dialog.locator('.plot-quest-group').evaluateAll(groups =>
+    groups.map(group => getComputedStyle(group.querySelector('li')).borderLeftColor));
+  assert.notEqual(mainBorder,sideBorder,'Main Story and Side Plot cards have distinct treatments');
   await dialog.getByRole('button',{name:'Edit Find the Gate'}).click();
   await dialog.getByLabel('Completed',{exact:true}).check();
   await dialog.getByRole('button',{name:'Save objective'}).click();
@@ -360,23 +365,51 @@ try {
   await sendArtwork('Floating button image',48,48);
   await plot.locator('img').waitFor();
   const iconSrc=await plot.locator('img').getAttribute('src');
-  await sendArtwork('NPC portrait',40,65);
-  const npc=dialog.getByAltText('Portrait of The Plot');
-  await npc.waitFor();
-  assert.ok(await npc.evaluate(node=>{
+  if (process.env.ARTA_PLOT_PORTRAIT) {
+    await dialog.getByLabel('NPC portrait',{exact:true}).setInputFiles(process.env.ARTA_PLOT_PORTRAIT);
+  } else {
+    await sendArtwork('NPC portrait',96,126);
+  }
+  const npc=dialog.locator('.plot-journal-portrait img');
+  const display=dialog.getByRole('img',{name:'Portrait of The Plot'});
+  await display.waitFor();
+  assert.ok(await display.evaluate(node=>{
     const frame=node.parentElement.getBoundingClientRect(), image=node.getBoundingClientRect();
-    return image.top>=frame.top && image.bottom<=frame.bottom && getComputedStyle(node).objectFit==='contain';
+    const frameStyle=getComputedStyle(node.parentElement);
+    return image.top>=frame.top && image.bottom<=frame.bottom && frame.height>=600 && getComputedStyle(node).objectFit==='contain'
+      && frameStyle.backgroundColor==='rgba(0, 0, 0, 0)' && frameStyle.borderTopWidth==='0px';
   }));
   assert.equal(await plot.locator('img').getAttribute('src'),iconSrc);
   assert.notEqual(await npc.getAttribute('src'),iconSrc);
   for (const image of [plot.locator('img'),npc]) {
-    assert.equal(await image.evaluate(async node=>{
-      await node.decode();const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;
-      const ctx=canvas.getContext('2d');ctx.drawImage(node,0,0,32,32);
-      return ctx.getImageData(0,0,1,1).data[3]===0 && ctx.getImageData(16,16,1,1).data[3]===255;
-    }),true,'uploaded artwork should retain alpha');
+    const alpha = await image.evaluate(async node=>{
+      await node.decode();
+      const canvas=document.createElement('canvas');canvas.width=node.naturalWidth;canvas.height=node.naturalHeight;
+      const ctx=canvas.getContext('2d');ctx.drawImage(node,0,0);
+      const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      let transparent=false,solid=false;
+      for(let i=3;i<pixels.length;i+=4) { transparent ||= pixels[i]===0; solid ||= pixels[i]>=250; }
+      return { transparent, solid };
+    });
+    assert.deepEqual(alpha,{transparent:true,solid:true},'uploaded artwork should retain alpha at its native resolution');
   }
+  if (process.env.ARTA_PLOT_PORTRAIT) {
+    assert.ok(await dialog.locator('.plot-journal-portrait canvas').evaluate(node => {
+      const original=node.previousElementSibling;
+      return !node.hidden && node.width < original.naturalWidth && node.height === original.naturalHeight;
+    }), 'The broad transparent side margins are compensated without losing the top or bottom of the portrait');
+  }
+  await dialog.getByRole('button',{name:'Artwork',exact:true}).click();
   await page.screenshot({path:path.join(screenshots,'plot-desktop.png')});
+  const beforeScroll=await display.boundingBox();
+  await addObjective('Test a Long Quest','side',30,'Follow the river and report what you find. '.repeat(55));
+  const objectives=dialog.getByRole('region',{name:'Quest objectives'});
+  assert.ok(await objectives.evaluate(node=>{node.scrollTop=node.scrollHeight;return node.scrollTop>0;}));
+  assert.deepEqual(await display.boundingBox(),beforeScroll);
+  assert.ok(await dialog.getByRole('button',{name:'Close',exact:true}).isVisible());
+  await dialog.getByRole('button',{name:'Remove Test a Long Quest',exact:true}).click();
+  await dialog.getByRole('button',{name:'Remove objective',exact:true}).click();
+  await dialog.getByText('Test a Long Quest',{exact:true}).waitFor({state:'hidden'});
   await dialog.getByRole('button',{name:'Close',exact:true}).click();
   await page.getByRole('button',{name:'DM Inventories',exact:true}).click();
   await dialog.getByRole('heading',{name:'DM Inventories'}).waitFor();
@@ -426,12 +459,22 @@ try {
   assert.equal(await playerPage.getByRole('button',{name:'DM Inventories',exact:true}).count(),0);
   assert.equal(await playerPlot.getByRole('button',{name:'Artwork',exact:true}).count(),0);
   assert.equal(await playerPlot.getByRole('button',{name:'Edit Survey the Road',exact:true}).count(),0);
-  assert.equal(await playerPlot.getByAltText('Portrait of The Plot').count(),1);
+  assert.equal(await playerPlot.getByRole('img',{name:'Portrait of The Plot'}).count(),1);
   assert.equal((await playerContext.request.get(`${base}/api/dm-inventories`)).status(),403);
   assert.equal((await playerContext.request.post(`${base}/api/plot`,{data:{details:{title:'Not allowed',description:'',classification:'main',order:0}}})).status(),403);
   assert.equal((await playerContext.request.delete(`${base}/api/plot/images/portrait`)).status(),403);
   assert.ok(await playerPlot.locator('.modal-panel').evaluate(el=>el.getBoundingClientRect().right<=innerWidth && el.scrollWidth<=el.clientWidth));
   await playerPage.screenshot({path:path.join(screenshots,'plot-player-mobile.png')});
+  for (const [width,height] of [[320,568],[667,375]]) {
+    await playerPage.setViewportSize({width,height});
+    const closeButton=await playerPlot.getByRole('button',{name:'Close',exact:true}).boundingBox();
+    assert.ok(closeButton && closeButton.y>=0 && closeButton.y+closeButton.height<height);
+    await playerPlot.getByText('The Candlemaker',{exact:true}).scrollIntoViewIfNeeded();
+    assert.ok(await playerPlot.locator('.modal-panel').evaluate(el => {
+      const box=el.getBoundingClientRect();
+      return box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight && el.scrollWidth<=el.clientWidth;
+    }));
+  }
   await playerContext.close();
   assert.deepEqual(errors, []);
   console.log('Catalog, workbook, Plot and DM inventory browser checks passed on desktop and mobile.');

@@ -286,6 +286,243 @@ h3,
   -webkit-overflow-scrolling: touch;
 }
 
+.modal-backdrop--journal {
+  grid-template-rows: minmax(0, 1fr);
+  padding: max(.65rem, env(safe-area-inset-top)) clamp(.65rem, 2.5vw, 2rem) max(.65rem, env(safe-area-inset-bottom));
+}
+
+.modal-backdrop--journal > .modal-panel {
+  height: min(100%, 66rem);
+  max-height: 100%;
+  padding: clamp(.85rem, 2.25vw, 2rem);
+}
+
+.modal-backdrop--journal .modal-panel > div:first-child {
+  align-items: center;
+  margin-bottom: .9rem;
+  padding-bottom: .65rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.modal-backdrop--journal .modal-panel h3 {
+  font-size: 2rem;
+  line-height: 1.12;
+}
+
+.modal-backdrop--journal .modal-body {
+  display: flex;
+  overflow: hidden;
+  padding-right: 0;
+}
+
+.plot-journal {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.plot-journal[data-has-portrait='true'] {
+  grid-template-rows: min(23dvh, 11rem) minmax(0, 1fr);
+  gap: .75rem;
+}
+
+.plot-journal-portrait {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.plot-journal-portrait :is(img, canvas) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+
+.plot-journal-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.plot-journal-tools {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+  padding: .15rem .2rem .85rem;
+}
+
+.plot-journal-entries {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  align-content: start;
+  gap: 1.35rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  padding: 0 .45rem .6rem .2rem;
+}
+
+.plot-journal-entries:focus-visible {
+  outline: 1px solid var(--brass);
+  outline-offset: -1px;
+}
+
+.plot-quest-group {
+  --quest-accent: #bec7aa;
+  --quest-border: #555547;
+  --quest-surface: #25231c;
+  --quest-edge: #757c62;
+  min-width: 0;
+}
+
+.plot-quest-group--main {
+  --quest-accent: #f0c47b;
+  --quest-border: #856039;
+  --quest-surface: #312319;
+  --quest-edge: #cd9a52;
+}
+
+.plot-quest-section-title {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin: 0 0 .7rem;
+  color: var(--quest-accent);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.plot-quest-section-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--quest-border);
+}
+
+.plot-quest-group--main .plot-quest-section-title {
+  font-size: 1.38rem;
+}
+
+.plot-quest {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  align-items: start;
+  gap: .6rem .7rem;
+  min-width: 0;
+  padding: .8rem;
+  border: 1px solid var(--quest-border);
+  border-left: 2px solid var(--quest-edge);
+  border-radius: 7px;
+  background: var(--quest-surface);
+  box-shadow: 0 3px 9px rgba(12, 8, 4, .18);
+}
+
+.plot-quest:is(:hover, :focus-within) {
+  border-color: var(--quest-edge);
+}
+
+.plot-quest-icon {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid var(--quest-border);
+  border-radius: 5px;
+  color: var(--quest-accent);
+  background: rgba(14, 10, 8, .2);
+}
+
+.plot-quest-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plot-quest-copy strong {
+  display: block;
+  font-size: .96rem;
+  line-height: 1.3;
+}
+
+.plot-quest-group--main .plot-quest-copy strong {
+  font-size: 1.04rem;
+}
+
+.plot-quest-copy p {
+  margin: .35rem 0 0;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.plot-quest-completed {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  margin-top: .33rem;
+  color: var(--teal);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.plot-quest[data-completed='true'] {
+  border-left-color: var(--teal);
+}
+
+.plot-quest-actions {
+  display: flex;
+  grid-column: 2;
+  justify-self: end;
+  gap: .2rem;
+}
+
+@media (min-width: 48rem) {
+  .modal-backdrop--journal {
+    padding-top: max(1.4rem, env(safe-area-inset-top));
+    padding-bottom: max(1.4rem, env(safe-area-inset-bottom));
+  }
+
+  .modal-backdrop--journal .modal-panel h3 {
+    font-size: 2.5rem;
+  }
+
+  .plot-journal[data-has-portrait='true'] {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1.22fr);
+    gap: clamp(1rem, 2.75vw, 2.8rem);
+  }
+
+  .plot-journal-portrait {
+    margin: .3rem 0 .4rem;
+  }
+
+  .plot-quest {
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+    padding: 1rem;
+  }
+
+  .plot-quest-actions {
+    grid-column: 3;
+  }
+}
+
+@media (max-height: 34rem) and (max-width: 47.99rem) {
+  .plot-journal[data-has-portrait='true'] {
+    grid-template-rows: min(16dvh, 5rem) minmax(0, 1fr);
+  }
+}
+
 .rarity-card,
 .spell-type-card,
 .inventory-slot {
