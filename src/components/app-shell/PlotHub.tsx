@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Check, Compass, Flag, ImagePlus, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Check, ChevronDown, Compass, Flag, ImagePlus, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react';
 import { PlotPortrait } from '@/components/app-shell/PlotPortrait';
 import { Button } from '@/components/ui/Button';
 import { SelectField, TextAreaField, TextField } from '@/components/ui/Field';
@@ -23,6 +23,7 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
   const [plot, setPlot] = useState<Plot>(emptyPlot);
   const [open, setOpen] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [openQuest, setOpenQuest] = useState<string | null>();
   const [settings, setSettings] = useState(false);
   const [draft, setDraft] = useState<Objective | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -31,6 +32,11 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
   const sequence = useRef(0);
   const pending = useRef(false);
   const entriesPane = useRef<HTMLDivElement>(null);
+  const questId = useId();
+  const visibleObjectives = plot.objectives.filter(item => showCompleted || !item.completed);
+  const firstQuest = visibleObjectives.find(item => item.classification === 'main' && item.description)
+    ?? visibleObjectives.find(item => item.description);
+  const expandedQuest = openQuest === undefined ? firstQuest?.id : openQuest;
 
   const refresh = useCallback(async () => {
     if (pending.current) return;
@@ -83,7 +89,7 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
 
   function close() {
     if (pending.current) return;
-    setOpen(false); setSettings(false); setDraft(null); setRemoving(null);
+    setOpen(false); setSettings(false); setDraft(null); setRemoving(null); setOpenQuest(undefined);
   }
 
   return <>
@@ -102,7 +108,10 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
         </div>}
         <div className="plot-journal-content">
           <div className="plot-journal-tools">
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showCompleted} onChange={event => setShowCompleted(event.target.checked)} /> Show completed</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showCompleted} onChange={event => {
+              if (!event.target.checked && visibleObjectives.some(item => item.id === expandedQuest && item.completed)) setOpenQuest(undefined);
+              setShowCompleted(event.target.checked);
+            }} /> Show completed</label>
             {isDm && <div className="flex flex-wrap gap-2">
               <Button type="button" disabled={busy} variant="secondary" aria-expanded={settings} onClick={() => {
                 setSettings(value => !value);
@@ -137,16 +146,22 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
             <div className="flex flex-wrap justify-end gap-2"><Button type="button" disabled={busy} onClick={() => setDraft(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={busy}>Save objective</Button></div>
           </form>}
           {sections.map(([key, name]) => {
-            const entries = plot.objectives.filter(item => item.classification === key && (showCompleted || !item.completed));
+            const entries = visibleObjectives.filter(item => item.classification === key);
             const QuestIcon = key === 'main' ? Compass : Flag;
             return <section key={key} aria-label={name} className={`plot-quest-group plot-quest-group--${key}`}>
               <h4 className="plot-quest-section-title">{name}</h4>
-              {entries.length ? <ul className="grid gap-3">{entries.map(item => <li key={item.id} className="plot-quest" data-completed={item.completed}>
+              {entries.length ? <ul className="plot-quest-list grid gap-3">{entries.map(item => <li key={item.id} className="plot-quest" data-completed={item.completed} data-expanded={expandedQuest === item.id}>
                 <span className="plot-quest-icon" aria-hidden="true"><QuestIcon size={19} /></span>
                 <div className="plot-quest-copy">
-                  <strong>{item.title}</strong>
+                  <div className="plot-quest-heading">
+                    <strong id={`${questId}-title-${item.id}`}>{item.title}</strong>
+                    {item.description && <button type="button" className="plot-quest-toggle"
+                      aria-labelledby={`${questId}-title-${item.id}`} aria-controls={`${questId}-details-${item.id}`}
+                      aria-expanded={expandedQuest === item.id}
+                      onClick={() => setOpenQuest(expandedQuest === item.id ? null : item.id)}><ChevronDown size={17} aria-hidden="true" /></button>}
+                  </div>
                   {item.completed && <span className="plot-quest-completed"><Check size={13} /> Completed</span>}
-                  {item.description && <p>{item.description}</p>}
+                  {item.description && <p id={`${questId}-details-${item.id}`}>{item.description}</p>}
                 </div>
                   {isDm && <div className="plot-quest-actions">
                     <Button type="button" variant="ghost" disabled={busy} className="p-2" title="Edit objective" aria-label={`Edit ${item.title}`} onClick={() => openEditor(item)}><Pencil size={15} /></Button>
@@ -156,7 +171,9 @@ export function PlotHub({ isDm }: { isDm: boolean }) {
                   <Button type="button" disabled={busy} onClick={() => setRemoving(null)}>Keep objective</Button>
                   <Button type="button" variant="danger" disabled={busy} onClick={async () => {
                     if (await mutate('/api/plot', campaignJson({ id: item.id, details: null }))) {
-                      setRemoving(null); if (draft?.id === item.id) setDraft(null);
+                      setRemoving(null);
+                      if (draft?.id === item.id) setDraft(null);
+                      if (expandedQuest === item.id) setOpenQuest(undefined);
                     }
                   }}>Remove objective</Button>
                 </div>}

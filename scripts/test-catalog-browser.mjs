@@ -340,6 +340,8 @@ try {
   await addObjective('Find the Gate','main',20);
   await addObjective('Survey the Road','main',10);
   assert.deepEqual(await dialog.locator('li strong').allTextContents(),['Survey the Road','Find the Gate','The Candlemaker']);
+  assert.equal(await dialog.locator('.plot-quest-copy p:visible').count(),3,'Desktop keeps every description visible');
+  assert.equal(await dialog.locator('.plot-quest-toggle:visible').count(),0);
   const panel = await dialog.locator('.modal-panel').boundingBox();
   assert.ok(panel.width > 1160 && panel.height > 810 && panel.x >= 0 && panel.y >= 0);
   const [mainBorder,sideBorder] = await dialog.locator('.plot-quest-group').evaluateAll(groups =>
@@ -464,11 +466,43 @@ try {
   assert.equal((await playerContext.request.post(`${base}/api/plot`,{data:{details:{title:'Not allowed',description:'',classification:'main',order:0}}})).status(),403);
   assert.equal((await playerContext.request.delete(`${base}/api/plot/images/portrait`)).status(),403);
   assert.ok(await playerPlot.locator('.modal-panel').evaluate(el=>el.getBoundingClientRect().right<=innerWidth && el.scrollWidth<=el.clientWidth));
+  const mainQuest=playerPlot.getByRole('button',{name:'Survey the Road',exact:true});
+  const sideQuest=playerPlot.getByRole('button',{name:'The Candlemaker',exact:true});
+  const visibleDescriptions=playerPlot.locator('.plot-quest-copy p:visible');
+  assert.equal(await mainQuest.getAttribute('aria-expanded'),'true');
+  assert.equal(await sideQuest.getAttribute('aria-expanded'),'false');
+  assert.equal(await visibleDescriptions.count(),1);
   await playerPage.screenshot({path:path.join(screenshots,'plot-player-mobile.png')});
-  for (const [width,height] of [[320,568],[667,375]]) {
+  await sideQuest.click();
+  assert.equal(await mainQuest.getAttribute('aria-expanded'),'false');
+  assert.equal(await sideQuest.getAttribute('aria-expanded'),'true');
+  assert.equal(await visibleDescriptions.count(),1);
+  await sideQuest.press('Enter');
+  assert.equal(await visibleDescriptions.count(),0);
+  await playerPlot.getByLabel('Show completed').check();
+  const completedQuest=playerPlot.getByRole('button',{name:'Find the Gate',exact:true});
+  await completedQuest.click();
+  assert.equal(await completedQuest.getAttribute('aria-expanded'),'true');
+  assert.ok(await playerPlot.getByText('Completed',{exact:true}).isVisible());
+  await playerPlot.getByLabel('Show completed').uncheck();
+  assert.equal(await mainQuest.getAttribute('aria-expanded'),'true');
+  for (const [width,height] of [[320,568],[360,740],[667,375]]) {
     await playerPage.setViewportSize({width,height});
     const closeButton=await playerPlot.getByRole('button',{name:'Close',exact:true}).boundingBox();
     assert.ok(closeButton && closeButton.y>=0 && closeButton.y+closeButton.height<height);
+    assert.ok(await playerPlot.getByRole('img',{name:'Portrait of The Plot'}).evaluate(el=>{
+      const frame=el.parentElement.getBoundingClientRect();
+      const panel=el.closest('.modal-panel').getBoundingClientRect();
+      const entries=el.closest('.plot-journal').querySelector('.plot-journal-entries').getBoundingClientRect();
+      const close=el.closest('.modal-panel').querySelector('button[aria-label="Close"]').getBoundingClientRect();
+      const style=getComputedStyle(el);
+      return style.objectFit==='cover' && style.objectPosition==='50% 0%' &&
+        frame.width>=Math.min(150,innerHeight*.35) && frame.width>frame.height &&
+        frame.right<panel.right && frame.bottom<entries.top &&
+        (!matchMedia('(30rem <= width < 48rem) and (max-height: 30rem)').matches || frame.right<close.left);
+    }),'The mobile portrait fills its crop above the quest list');
+    await playerPlot.getByRole('region',{name:'Quest objectives'}).evaluate(el=>{el.scrollTop=0;});
+    await playerPage.screenshot({path:path.join(screenshots,`plot-player-${width}x${height}.png`)});
     await playerPlot.getByText('The Candlemaker',{exact:true}).scrollIntoViewIfNeeded();
     assert.ok(await playerPlot.locator('.modal-panel').evaluate(el => {
       const box=el.getBoundingClientRect();

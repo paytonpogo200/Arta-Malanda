@@ -455,6 +455,10 @@ h3,
   line-height: 1.3;
 }
 
+.plot-quest-toggle {
+  display: none;
+}
+
 .plot-quest-group--main .plot-quest-copy strong {
   font-size: 1.04rem;
 }
@@ -517,9 +521,183 @@ h3,
   }
 }
 
-@media (max-height: 34rem) and (max-width: 47.99rem) {
+@media (width < 48rem) {
+  .modal-backdrop--journal > .modal-panel {
+    --plot-inset: .85rem;
+    --plot-art-width: min(59%, 16rem, 47dvh);
+    --plot-art-ratio: 1.22;
+    position: relative;
+    padding: var(--plot-inset);
+  }
+
+  .modal-backdrop--journal .modal-panel > div:first-child {
+    min-height: 2.75rem;
+    margin-bottom: .45rem;
+    padding-bottom: 0;
+  }
+
+  .modal-backdrop--journal .modal-panel:has(.plot-journal-portrait) > div:first-child {
+    aspect-ratio: var(--plot-art-ratio);
+    width: var(--plot-art-width);
+    border-bottom: 0;
+  }
+
+  .modal-backdrop--journal .modal-panel:has(.plot-journal-portrait) h3 {
+    width: 73%;
+    padding-left: .15rem;
+    font-family: Georgia, 'Times New Roman', serif;
+  }
+
+  .modal-backdrop--journal .modal-panel > div:first-child > button {
+    position: absolute;
+    z-index: 1;
+    inset: var(--plot-inset) var(--plot-inset) auto auto;
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
+    background-color: rgba(35, 25, 17, .91);
+  }
+
+  .modal-backdrop--journal .modal-body {
+    overflow: visible;
+  }
+
   .plot-journal[data-has-portrait='true'] {
-    grid-template-rows: min(16dvh, 5rem) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .plot-journal-portrait {
+    position: absolute;
+    inset: var(--plot-inset) var(--plot-inset) auto auto;
+    width: var(--plot-art-width);
+    aspect-ratio: var(--plot-art-ratio);
+    overflow: hidden;
+    pointer-events: none;
+    mask-image: linear-gradient(to bottom, #000 89%, transparent);
+  }
+
+  .plot-journal-portrait :is(img, canvas) {
+    object-fit: cover;
+    object-position: center top;
+  }
+
+  .plot-journal-tools {
+    gap: .3rem .65rem;
+    padding: .15rem .15rem .4rem;
+  }
+
+  .plot-journal-tools label {
+    min-height: 2.75rem;
+    color: var(--muted);
+    font-size: .8125rem;
+  }
+
+  .plot-journal-tools button {
+    min-height: 2.75rem;
+    padding-inline: .65rem;
+  }
+
+  .plot-journal-entries {
+    gap: 1.15rem;
+    scrollbar-gutter: auto;
+    padding: 0 .15rem .45rem;
+  }
+
+  .plot-quest-section-title {
+    margin-bottom: .25rem;
+  }
+
+  .plot-quest-list {
+    gap: 0;
+  }
+
+  .plot-quest,
+  .plot-quest[data-completed='true'] {
+    --quest-icon-size: 1.65rem;
+    --quest-column-gap: .55rem;
+    grid-template-columns: var(--quest-icon-size) minmax(0, 1fr);
+    gap: .25rem var(--quest-column-gap);
+    padding: 0 .15rem;
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--quest-border) 60%, transparent);
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .plot-quest-icon {
+    width: var(--quest-icon-size);
+    height: var(--quest-icon-size);
+    margin-top: .55rem;
+    border: 0;
+    background: none;
+  }
+
+  .plot-quest-heading {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+
+  .plot-quest-heading:has(.plot-quest-toggle) {
+    padding-right: 2rem;
+  }
+
+  .plot-quest-toggle {
+    position: absolute;
+    inset: 0 0 0 calc(-1 * (var(--quest-icon-size) + var(--quest-column-gap)));
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: .35rem;
+    color: var(--quest-accent);
+  }
+
+  .plot-quest-toggle:focus-visible {
+    outline: 1px solid var(--quest-accent);
+    outline-offset: -1px;
+  }
+
+  .plot-quest-toggle[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+  }
+
+  .plot-quest-copy p {
+    margin: 0 0 .75rem;
+  }
+
+  .plot-quest[data-expanded='false'] .plot-quest-copy p {
+    display: none;
+  }
+
+  .plot-quest-completed {
+    margin: 0 0 .35rem;
+  }
+
+  .plot-quest-actions > button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+@media (width < 48rem) and (max-height: 30rem) {
+  .modal-backdrop--journal > .modal-panel {
+    --plot-art-width: min(59%, 16rem, 36dvh);
+  }
+}
+
+@media (30rem <= width < 48rem) and (max-height: 30rem) {
+  .modal-backdrop--journal .modal-panel:has(.plot-journal-portrait) h3 {
+    width: max-content;
+    white-space: nowrap;
+  }
+
+  .plot-journal-portrait {
+    right: calc(var(--plot-inset) + 3rem);
   }
 }
 
