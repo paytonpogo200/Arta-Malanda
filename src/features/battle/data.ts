@@ -63,6 +63,7 @@ export function normalizeCombatStatus(value: unknown): CombatStatus {
     key,
     name: String(source.name ?? (key ? key[0].toUpperCase() + key.slice(1) : 'Effect')),
     kind: source.kind === 'permanent' ? 'permanent' : source.kind === 'buff' ? 'buff' : 'debuff',
+    timed: source.timed === true,
     duration: source.duration === null || source.duration === undefined ? null : Math.max(1, Math.min(99, Math.round(numberFrom(source.duration, 1)))),
     amount: Math.max(0, Math.round(numberFrom(source.amount, 0)))
   };

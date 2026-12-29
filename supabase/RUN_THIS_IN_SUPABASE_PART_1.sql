@@ -8194,9 +8194,9 @@ begin
     v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
       'id', gen_random_uuid()::text, 'key', v_status_key, 'name', v_status_name, 'kind', v_status_kind, 'duration', 1
     ));
-  elsif exists (select 1 from jsonb_array_elements(v_statuses) effect where effect->>'key' = v_status_key) then
+  elsif exists (select 1 from jsonb_array_elements(v_statuses) effect where effect->>'key' = v_status_key and not (effect ? 'timed')) then
     select coalesce(jsonb_agg(
-      case when effect->>'key' = v_status_key
+      case when effect->>'key' = v_status_key and not (effect ? 'timed')
         then jsonb_set(effect, '{duration}', to_jsonb(least(99, coalesce((effect->>'duration')::int, 0) + 1)))
         else effect end
       order by ordinality
@@ -8295,18 +8295,18 @@ begin
 
     select
       count(*) filter (where effect->>'key' = 'poison')::int * 5
-      + case when count(*) filter (where effect->>'key' = 'burning') > 0 then 10 else 0 end
+      + count(*) filter (where effect->>'key' = 'burning')::int * 10
     into v_damage
     from jsonb_array_elements(v_statuses) effect
     where coalesce((effect->>'duration')::int, 0) > 0;
 
     select coalesce(jsonb_agg(
       case
-        when effect->>'key' = 'stoke-the-flames' then effect
+        when (effect->>'key' = 'stoke-the-flames' and not (effect ? 'timed')) then effect
         else jsonb_set(effect, '{duration}', to_jsonb((effect->>'duration')::int - 1))
       end
       order by case when effect->>'key' = 'burning' then 0 else 1 end, ordinality
-    ) filter (where effect->>'key' = 'stoke-the-flames' or (effect->>'duration')::int > 1), '[]'::jsonb)
+    ) filter (where (effect->>'key' = 'stoke-the-flames' and not (effect ? 'timed')) or (effect->>'duration')::int > 1), '[]'::jsonb)
     into v_statuses
     from jsonb_array_elements(v_statuses) with ordinality as entries(effect, ordinality);
   elsif v_action = 'cleanse' then

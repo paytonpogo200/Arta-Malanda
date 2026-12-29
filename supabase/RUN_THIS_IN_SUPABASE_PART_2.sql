@@ -11769,21 +11769,27 @@ grant execute on function public.get_character_portrait(text,uuid,uuid) to anon,
 grant execute on function public.advance_battle_turn(text,uuid,int,uuid) to anon,authenticated;
 
 drop function if exists public.adjust_battle_resources(text,uuid,uuid[],text,int,int);
+drop function if exists public.adjust_battle_resources(text,uuid,uuid[],text,int,int,text[]);
 create or replace function public.adjust_battle_resources(
   p_session_token text, p_battle_id uuid, p_character_ids uuid[],
-  p_mode text, p_health int, p_mana int, p_effects text[] default array[]::text[]
+  p_mode text, p_health int, p_mana int, p_effects jsonb default '[]'::jsonb
 )
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
-  v_effect text;
+  v_effect jsonb;
+  v_key text;
+  v_count int;
+  v_turns int;
+  v_template jsonb;
 begin
   perform public.require_dm_profile(p_session_token);
-  if cardinality(p_effects) > 13 or (p_mode = 'reset' and cardinality(p_effects) > 0) then
+  if jsonb_typeof(p_effects) is distinct from 'array' then raise exception 'Choose a list of effects.'; end if;
+  if jsonb_array_length(p_effects) > 13 or (p_mode = 'reset' and jsonb_array_length(p_effects) > 0) then
     raise exception 'Choose valid battle effects.';
   end if;
   if p_mode is null or p_mode not in ('reset','adjust','set') then raise exception 'Choose a valid adjustment.'; end if;
   if p_mode <> 'reset' and (coalesce(cardinality(p_character_ids),0) not between 1 and 100
-    or (p_health is null and p_mana is null and coalesce(cardinality(p_effects),0)=0) or abs(p_health::bigint) > 1000000 or abs(p_mana::bigint) > 1000000
+    or (p_health is null and p_mana is null and coalesce(jsonb_array_length(p_effects),0)=0) or abs(p_health::bigint) > 1000000 or abs(p_mana::bigint) > 1000000
     or (p_mode = 'set' and (p_health < 0 or p_mana < 0))) then
     raise exception 'Select participants and enter valid whole-number adjustments.';
   end if;
@@ -11824,9 +11830,30 @@ begin
       current_mana=case when p_mode='reset' or p_mana is not null then t.mana else ch.current_mana end
   from target t where ch.id=t.character_id and exists (select 1 from updated u where u.character_id=ch.id);
   -- Calculate HP and mana against the effects visible in the preview first.
-  for v_effect in select distinct effect from unnest(p_effects) as chosen(effect) order by effect loop
+  for v_effect in select value from jsonb_array_elements(p_effects) loop
+    if jsonb_typeof(v_effect) = 'string' then
+      -- Requests from the previous battlefield editor use the original stacking rules.
+      update public.combatants c set statuses = public.add_battle_effect(c.statuses, v_effect #>> '{}')
+      where c.battle_id = p_battle_id and c.character_id = any(p_character_ids);
+      continue;
+    end if;
+    v_key := v_effect->>'key';
+    if coalesce(v_effect->>'count','') !~ '^[1-9][0-9]?$'
+      or coalesce(v_effect->>'duration','') !~ '^[1-9][0-9]?$' then
+      raise exception 'Copies and turns must each be whole numbers from 1 to 99.';
+    end if;
+    v_count := (v_effect->>'count')::int;
+    v_turns := (v_effect->>'duration')::int;
+    v_template := (public.add_battle_effect('[]'::jsonb, v_key)->0) - 'id';
+    -- Independent IDs keep each copy editable and preserve earlier durations.
     update public.combatants c
-    set statuses = public.add_battle_effect(c.statuses, v_effect)
+    set statuses = coalesce(c.statuses, '[]'::jsonb) || (
+      select jsonb_agg(v_template || jsonb_build_object(
+        'id', gen_random_uuid()::text, 'duration', v_turns, 'timed', true
+      ) order by n)
+      from generate_series(1, v_count) as copies(n)
+      where c.id is not null
+    )
     where c.battle_id = p_battle_id and c.character_id = any(p_character_ids);
   end loop;
   perform set_config('app.battle_undo_id','',true);
@@ -11873,8 +11900,8 @@ begin
   return public.get_battle_room(p_session_token);
 end;
 $$;
-revoke all on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,text[]),public.undo_battle_action(text,uuid,uuid) from public,anon,authenticated;
-grant execute on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,text[]) to anon,authenticated;
+revoke all on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,jsonb),public.undo_battle_action(text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,jsonb) to anon,authenticated;
 grant execute on function public.undo_battle_action(text,uuid,uuid) to anon,authenticated;
 
 -- Inspect final locations, not the transient slots used during swaps.

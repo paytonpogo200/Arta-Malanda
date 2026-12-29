@@ -570,6 +570,7 @@ export type Combatant = {
 };
 
 export type CombatStatus = {
+  timed?: boolean;
   id: string;
   key: string;
   name: string;

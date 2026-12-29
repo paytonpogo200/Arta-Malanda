@@ -71,7 +71,7 @@ export function CombatStatusBadges({
             ? '[--status-icon-cut:#174e73] border-[#83ccfa] bg-[#174e73] text-white shadow-[0_0_8px_rgba(89,185,245,0.38),inset_0_1px_0_rgba(255,255,255,0.18)]'
             : '[--status-icon-cut:#72231f] border-[#ff8278] bg-[#72231f] text-white shadow-[0_0_8px_rgba(239,91,80,0.38),inset_0_1px_0_rgba(255,255,255,0.18)]';
         const effectText = status.duration === null ? (status.amount > 0 ? `+${status.amount * 5}` : '') : String(status.duration);
-        const title = status.key === 'stoke-the-flames'
+        const title = status.key === 'stoke-the-flames' && !status.timed
           ? `${status.name}: ${status.duration ?? 0} stack${status.duration === 1 ? '' : 's'}`
           : status.duration === null
           ? `${status.name}: permanent${status.amount > 0 ? `, restores ${status.amount * 5} per turn` : ''}`
