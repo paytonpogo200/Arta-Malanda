@@ -394,7 +394,7 @@ export type ShopVendor = {
 };
 
 export type SpellSchool = 'arcane' | 'restoration' | 'nature' | 'alchemy' | 'rune' | 'shadow' | 'martial';
-export type SpellType = 'Ember' | 'Frost' | 'Lightning' | 'Earth' | 'Wind' | 'Energy' | 'Defensive Support' | 'Offensive Support' | 'Enhancement' | 'Utility';
+export type SpellType = 'Ember' | 'Frost' | 'Lightning' | 'Earth' | 'Wind' | 'Energy' | 'Defensive Support' | 'Offensive Support' | 'Enhancement' | 'Utility' | 'Poison';
 
 export type Spell = {
   id: string;

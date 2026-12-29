@@ -728,6 +728,7 @@ h3,
 .spell-type-defensive-support { border-color: #15803d; background: linear-gradient(145deg, rgba(22, 101, 52, .46), rgba(5, 46, 22, .96)); }
 .spell-type-offensive-support { border-color: #f87171; background: linear-gradient(145deg, rgba(239, 68, 68, .35), rgba(61, 16, 16, .94)); }
 .spell-type-enhancement { border-color: #f9a8d4; background: linear-gradient(145deg, rgba(244, 114, 182, .35), rgba(70, 18, 48, .94)); }
+.spell-type-poison { border-color: #22834a; background: linear-gradient(145deg, #10532c, #042412); color: #dcfce7; }
 .spell-type-utility { border-color: #c084fc; background: linear-gradient(145deg, rgba(147, 51, 234, .36), rgba(48, 20, 78, .94)); }
 
 .spell-book-card {

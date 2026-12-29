@@ -140,7 +140,7 @@ alter table public.spell_catalog
 
 alter table public.spell_catalog
   drop constraint if exists spell_catalog_spell_type_valid,
-  add constraint spell_catalog_spell_type_valid check (spell_type in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility'));
+  add constraint spell_catalog_spell_type_valid check (spell_type in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison'));
 
 alter table public.character_spells
   drop constraint if exists character_spells_character_id_spell_id_key,
@@ -476,6 +476,7 @@ begin
     ('spell_registrar', 'Offensive Support Spells', 'standard', 80, 0),
     ('spell_registrar', 'Enhancement Spells', 'standard', 90, 0),
     ('spell_registrar', 'Utility Spells', 'standard', 100, 0),
+    ('spell_registrar', 'Poison Spells', 'standard', 110, 0),
     ('stable', 'Sale Stalls', 'sale', 10, 6),
     ('stable', 'Rental Stalls', 'rent', 20, 6),
     ('stable', 'Holding Pens', 'holding', 30, 6)
@@ -566,12 +567,16 @@ begin
 
   if v_kind = 'spell' then
     v_spell_type := case
-      when v_section in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then v_section
-      when regexp_replace(v_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then regexp_replace(v_section, '\s+Spells$', '', 'i')
+      when v_section in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then v_section
+      when regexp_replace(v_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then regexp_replace(v_section, '\s+Spells$', '', 'i')
       else 'Utility'
     end;
     v_section := v_spell_type || ' Spells';
-    v_spell_key := public.catalog_key_for_name(v_name);
+    v_spell_key := coalesce(nullif(v_patch->>'catalogItemKey', ''), public.catalog_key_for_name(v_name));
+    if nullif(v_patch->>'catalogItemKey', '') is not null then
+      select spell_type into strict v_spell_type from public.spell_catalog where spell_key = v_spell_key;
+      v_section := v_spell_type || ' Spells';
+    end if;
 
     insert into public.spell_catalog (spell_key, name, school, spell_type, mana_cost, mana_label, summary, details, rarity, is_available, display_order, price_coin)
     values (
@@ -588,15 +593,7 @@ begin
       coalesce((select max(display_order) + 10 from public.spell_catalog), 10),
       greatest(0, coalesce(nullif(v_patch->>'priceCoin', '')::int, 0))
     )
-    on conflict (spell_key) do update
-    set name = excluded.name,
-        spell_type = excluded.spell_type,
-        mana_cost = excluded.mana_cost,
-        mana_label = excluded.mana_label,
-        summary = excluded.summary,
-        details = excluded.details,
-        rarity = excluded.rarity,
-        is_available = true;
+    on conflict (spell_key) do nothing;
   end if;
 
   insert into public.market_products (
@@ -3979,12 +3976,26 @@ declare
 begin
   v_profile := public.require_dm_profile(p_session_token);
 
+  if p_spell_id is null then
+    if nullif(trim(v_patch->>'name'), '') is null then
+      raise exception 'Enter a spell name.';
+    end if;
+    if exists (select 1 from public.spell_catalog where lower(name) = lower(trim(v_patch->>'name'))) then
+      raise exception 'A spell with this name already exists.';
+    end if;
+    insert into public.spell_catalog (spell_key, name, display_order)
+    values (public.catalog_key_for_name(trim(v_patch->>'name')), trim(v_patch->>'name'),
+      (select coalesce(max(display_order), 0) + 10 from public.spell_catalog))
+    on conflict (spell_key) do nothing returning id into p_spell_id;
+    if p_spell_id is null then raise exception 'This spell key is already in use. Choose another name.'; end if;
+  end if;
+
   update public.spell_catalog
   set
     name = case when v_patch ? 'name' then coalesce(nullif(trim(v_patch->>'name'), ''), name) else name end,
     school = case when v_patch ? 'school' then coalesce(nullif(v_patch->>'school', ''), school) else school end,
     spell_type = case
-      when v_patch ? 'type' and v_patch->>'type' in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then v_patch->>'type'
+      when v_patch ? 'type' and v_patch->>'type' in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then v_patch->>'type'
       else spell_type
     end,
     mana_cost = case when v_patch ? 'manaCost' then greatest(0, (v_patch->>'manaCost')::int) else mana_cost end,

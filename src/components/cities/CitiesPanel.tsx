@@ -257,7 +257,7 @@ const ENHANCEMENT_OPTIONS = ATTRIBUTE_KEYS.map((key) => ({ key, label: ATTRIBUTE
 
 function productToDraft(product: MarketProduct): ProductDraft {
   return {
-    bookData: product.bookData,
+    bookData: product.kind === 'document' ? product.bookData : undefined,
     expectedBookRevision: product.bookRevision ?? 0,
     name: product.name,
     description: product.description,
@@ -503,7 +503,7 @@ function productDraftFromSpell(vendor: ShopVendor, city: City | null | undefined
     catalogItemKey: spell.key,
     kind: 'spell',
     manaCost: spell.manaCost,
-    stockQuantity: 0
+    stockQuantity: null
   };
 }
 
@@ -1635,7 +1635,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
         const response = await fetch('/api/cities/products', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...productDraftFromSpell(vendor, selectedCity, spell), vendorId: vendor.id, section })
+          body: JSON.stringify({ ...productDraftFromSpell(vendor, selectedCity, spell), stockQuantity: isDm ? null : 1, vendorId: vendor.id, section })
         });
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(body.error ?? 'Shop spells could not be added.');
@@ -1907,6 +1907,7 @@ export function CitiesPanel({ profile }: { profile: Profile }) {
     setCreatingProductForVendor(vendor);
     setBookPublishStep(false);
     const draft = defaultProductDraft(vendor, selectedCity);
+    if (draft.kind === 'spell' && isDm) draft.stockQuantity = null;
     setProductDraft(section ? { ...draft, section } : draft);
   }
 

@@ -44,6 +44,7 @@ function endpointFor(target: EditorTarget) {
 function titleFor(target: EditorTarget) {
   if (target.kind === 'class') return `Edit ${target.value.name}`;
   if (target.kind === 'product') return `Edit ${target.value.name}`;
+  if (target.kind === 'spell' && target.value.id === 'new') return 'Create spell';
   if (target.kind === 'spell') return `Edit ${target.value.name}`;
   return `Edit ${target.value.name}`;
 }
@@ -215,7 +216,12 @@ export function UpdateAssetsPanel() {
           </Card>}
 
           {assetCategory==='spells' && <Card>
-            <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Spells</h3></div>
+            <div className="rule-title mb-3"><h3 className="text-sm font-black uppercase tracking-wider">Spells</h3>
+              <Button type="button" variant="secondary" onClick={() => openEditor({
+                kind: 'spell',
+                value: { id: 'new', key: '', name: '', type: 'Utility', school: 'arcane', manaCost: 0,
+                  manaLabel: '', summary: '', details: '', rarity: 'Common' }
+              })}>Create spell</Button></div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {assets.spells.map((entry) => (
                 <AssetButton key={entry.id} title={entry.name} subtitle={`${entry.type} · ${spellManaText(entry)} · ${entry.rarity}`} onClick={() => openEditor({ kind: 'spell', value: entry })} />
@@ -302,7 +308,7 @@ export function UpdateAssetsPanel() {
 
             {target.kind === 'spell' && (
               <>
-                <TextField value={String(draft.name ?? '')} onChange={(event) => updateDraft('name', event.target.value)} placeholder="Spell name" />
+                <TextField required value={String(draft.name ?? '')} onChange={(event) => updateDraft('name', event.target.value)} placeholder="Spell name" />
                 <div className="grid gap-2 sm:grid-cols-4">
                   <SelectField value={String(draft.type ?? 'Utility')} onChange={(event) => updateDraft('type', event.target.value)}>{SPELL_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</SelectField>
                   <SelectField value={String(draft.school ?? 'arcane')} onChange={(event) => updateDraft('school', event.target.value)}>{SPELL_SCHOOLS.map((school) => <option key={school} value={school}>{school}</option>)}</SelectField>

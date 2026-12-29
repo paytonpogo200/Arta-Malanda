@@ -10,7 +10,8 @@ export const spellTypes: SpellType[] = [
   'Defensive Support',
   'Offensive Support',
   'Enhancement',
-  'Utility'
+  'Utility',
+  'Poison'
 ];
 
 export function normalizeSpellType(value?: string): SpellType {

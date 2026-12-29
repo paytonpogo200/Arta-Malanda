@@ -10048,6 +10048,7 @@ join (values
   ('spell_registrar', 'Offensive Support Spells', 'standard', 80, 0),
   ('spell_registrar', 'Enhancement Spells', 'standard', 90, 0),
   ('spell_registrar', 'Utility Spells', 'standard', 100, 0),
+  ('spell_registrar', 'Poison Spells', 'standard', 110, 0),
   ('stable', 'Sale Stalls', 'sale', 10, 6),
   ('stable', 'Rental Stalls', 'rent', 20, 6),
   ('stable', 'Holding Pens', 'holding', 30, 6)
@@ -10458,6 +10459,7 @@ begin
     v_research_type := case lower(trim(coalesce(p_purchase_option, '')))
       when 'ember' then 'Ember'
       when 'frost' then 'Frost'
+      when 'poison' then 'Poison'
       when 'lightning' then 'Lightning'
       when 'earth' then 'Earth'
       when 'wind' then 'Wind'
@@ -10934,6 +10936,11 @@ begin
     ));
   end if;
 
+  -- Older clients include empty book fields on ordinary stock edits.
+  if v_product.product_kind <> 'document' and v_patch->>'bookData' is null then
+    v_patch := v_patch - 'bookData' - 'documentAuthor' - 'documentPages' - 'documentContent';
+  end if;
+
   if v_patch ? 'bookData' then
     if v_product.product_kind<>'document' then raise exception 'Only library books can have book pages.'; end if;
     if nullif(v_patch->>'expectedBookRevision','')::integer is distinct from v_product.book_revision then
@@ -11052,9 +11059,12 @@ begin
         section_type = excluded.section_type;
   end if;
 
-  if v_product.product_kind = 'spell' then
+  -- Shop stock and pricing belong to this vendor. Keep the shared spell intact.
+  if v_product.product_kind = 'spell' and not exists (
+    select 1 from public.spell_catalog where spell_key = v_product.catalog_item_key
+  ) then
     v_spell_type := case
-      when regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i')
+      when regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i')
       else 'Utility'
     end;
     v_spell_key := coalesce(nullif(v_product.catalog_item_key, ''), public.catalog_key_for_name(v_product.item_name));
@@ -13039,6 +13049,7 @@ begin
   v_spell_type := case v_key
     when 'ember' then 'Ember'
     when 'frost' then 'Frost'
+      when 'poison' then 'Poison'
     when 'lightning' then 'Lightning'
     when 'earth' then 'Earth'
     when 'mountain' then 'Earth'
