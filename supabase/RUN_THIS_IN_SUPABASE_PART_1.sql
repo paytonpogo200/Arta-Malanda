@@ -8165,7 +8165,7 @@ end;
 $$;
 
 create or replace function public.add_battle_effect(v_statuses jsonb, v_status_key text)
-returns jsonb language plpgsql set search_path = public, extensions as $
+returns jsonb language plpgsql set search_path = public, extensions as $$
 declare
   v_status_name text;
   v_status_kind text;
@@ -8210,7 +8210,7 @@ begin
   end if;
   return v_statuses;
 end;
-$;
+$$;
 revoke all on function public.add_battle_effect(jsonb,text) from public,anon,authenticated;
 
 create or replace function public.update_combatant_statuses(
