@@ -11768,16 +11768,22 @@ grant execute on function public.save_character_portrait(text,uuid,text) to anon
 grant execute on function public.get_character_portrait(text,uuid,uuid) to anon,authenticated;
 grant execute on function public.advance_battle_turn(text,uuid,int,uuid) to anon,authenticated;
 
+drop function if exists public.adjust_battle_resources(text,uuid,uuid[],text,int,int);
 create or replace function public.adjust_battle_resources(
   p_session_token text, p_battle_id uuid, p_character_ids uuid[],
-  p_mode text, p_health int, p_mana int
+  p_mode text, p_health int, p_mana int, p_effects text[] default array[]::text[]
 )
 returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_effect text;
 begin
   perform public.require_dm_profile(p_session_token);
+  if cardinality(p_effects) > 13 or (p_mode = 'reset' and cardinality(p_effects) > 0) then
+    raise exception 'Choose valid battle effects.';
+  end if;
   if p_mode is null or p_mode not in ('reset','adjust','set') then raise exception 'Choose a valid adjustment.'; end if;
   if p_mode <> 'reset' and (coalesce(cardinality(p_character_ids),0) not between 1 and 100
-    or (p_health is null and p_mana is null) or abs(p_health::bigint) > 1000000 or abs(p_mana::bigint) > 1000000
+    or (p_health is null and p_mana is null and coalesce(cardinality(p_effects),0)=0) or abs(p_health::bigint) > 1000000 or abs(p_mana::bigint) > 1000000
     or (p_mode = 'set' and (p_health < 0 or p_mana < 0))) then
     raise exception 'Select participants and enter valid whole-number adjustments.';
   end if;
@@ -11817,6 +11823,12 @@ begin
   set current_hp=case when p_mode='reset' or p_health is not null then t.hp else ch.current_hp end,
       current_mana=case when p_mode='reset' or p_mana is not null then t.mana else ch.current_mana end
   from target t where ch.id=t.character_id and exists (select 1 from updated u where u.character_id=ch.id);
+  -- Calculate HP and mana against the effects visible in the preview first.
+  for v_effect in select distinct effect from unnest(p_effects) as chosen(effect) order by effect loop
+    update public.combatants c
+    set statuses = public.add_battle_effect(c.statuses, v_effect)
+    where c.battle_id = p_battle_id and c.character_id = any(p_character_ids);
+  end loop;
   perform set_config('app.battle_undo_id','',true);
   return public.get_battle_room(p_session_token);
 end;
@@ -11861,8 +11873,8 @@ begin
   return public.get_battle_room(p_session_token);
 end;
 $$;
-revoke all on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int),public.undo_battle_action(text,uuid,uuid) from public,anon,authenticated;
-grant execute on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int) to anon,authenticated;
+revoke all on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,text[]),public.undo_battle_action(text,uuid,uuid) from public,anon,authenticated;
+grant execute on function public.adjust_battle_resources(text,uuid,uuid[],text,int,int,text[]) to anon,authenticated;
 grant execute on function public.undo_battle_action(text,uuid,uuid) to anon,authenticated;
 
 -- Inspect final locations, not the transient slots used during swaps.

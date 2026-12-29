@@ -8164,6 +8164,55 @@ begin
 end;
 $$;
 
+create or replace function public.add_battle_effect(v_statuses jsonb, v_status_key text)
+returns jsonb language plpgsql set search_path = public, extensions as $
+declare
+  v_status_name text;
+  v_status_kind text;
+begin
+  v_statuses := coalesce(v_statuses, '[]'::jsonb);
+  v_status_name := case v_status_key
+    when 'better-dice' then 'Better Dice'
+    when 'bleeding' then 'Bleeding'
+    when 'burning' then 'Burning'
+    when 'counterattack' then 'Counterattack'
+    when 'invisible' then 'Invisible'
+    when 'ironskin' then 'Ironskin'
+    when 'poison' then 'Poison'
+    when 'slowness' then 'Slowness'
+    when 'stoke-the-flames' then 'Stoke the Flames'
+    when 'strength' then 'Strength'
+    when 'stunned' then 'Stunned'
+    when 'swiftness' then 'Swiftness'
+    when 'weakness' then 'Weakness'
+    else null
+  end;
+  if v_status_name is null then raise exception 'That battle effect is not supported.'; end if;
+  v_status_kind := case when v_status_key in ('better-dice', 'counterattack', 'invisible', 'ironskin', 'stoke-the-flames', 'strength', 'swiftness') then 'buff' else 'debuff' end;
+
+  if v_status_key = 'poison' then
+    v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
+      'id', gen_random_uuid()::text, 'key', v_status_key, 'name', v_status_name, 'kind', v_status_kind, 'duration', 1
+    ));
+  elsif exists (select 1 from jsonb_array_elements(v_statuses) effect where effect->>'key' = v_status_key) then
+    select coalesce(jsonb_agg(
+      case when effect->>'key' = v_status_key
+        then jsonb_set(effect, '{duration}', to_jsonb(least(99, coalesce((effect->>'duration')::int, 0) + 1)))
+        else effect end
+      order by ordinality
+    ), '[]'::jsonb)
+    into v_statuses
+    from jsonb_array_elements(v_statuses) with ordinality as entries(effect, ordinality);
+  else
+    v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
+      'id', gen_random_uuid()::text, 'key', v_status_key, 'name', v_status_name, 'kind', v_status_kind, 'duration', 1
+    ));
+  end if;
+  return v_statuses;
+end;
+$;
+revoke all on function public.add_battle_effect(jsonb,text) from public,anon,authenticated;
+
 create or replace function public.update_combatant_statuses(
   p_session_token text,
   p_combatant_id uuid,
@@ -8186,8 +8235,6 @@ declare
   v_statuses jsonb;
   v_damage int := 0;
   v_equipment_stats jsonb;
-  v_status_name text;
-  v_status_kind text;
   v_recovery int := 0;
   v_mana_regen int := 0;
   v_max_hp int := 0;
@@ -8209,43 +8256,7 @@ begin
   v_statuses := coalesce(v_combatant.statuses, '[]'::jsonb);
 
   if v_action = 'add' then
-    v_status_name := case v_status_key
-      when 'better-dice' then 'Better Dice'
-      when 'bleeding' then 'Bleeding'
-      when 'burning' then 'Burning'
-      when 'counterattack' then 'Counterattack'
-      when 'invisible' then 'Invisible'
-      when 'ironskin' then 'Ironskin'
-      when 'poison' then 'Poison'
-      when 'slowness' then 'Slowness'
-      when 'stoke-the-flames' then 'Stoke the Flames'
-      when 'strength' then 'Strength'
-      when 'stunned' then 'Stunned'
-      when 'swiftness' then 'Swiftness'
-      when 'weakness' then 'Weakness'
-      else null
-    end;
-    if v_status_name is null then raise exception 'That battle effect is not supported.'; end if;
-    v_status_kind := case when v_status_key in ('better-dice', 'counterattack', 'invisible', 'ironskin', 'stoke-the-flames', 'strength', 'swiftness') then 'buff' else 'debuff' end;
-
-    if v_status_key = 'poison' then
-      v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
-        'id', gen_random_uuid()::text, 'key', v_status_key, 'name', v_status_name, 'kind', v_status_kind, 'duration', 1
-      ));
-    elsif exists (select 1 from jsonb_array_elements(v_statuses) effect where effect->>'key' = v_status_key) then
-      select coalesce(jsonb_agg(
-        case when effect->>'key' = v_status_key
-          then jsonb_set(effect, '{duration}', to_jsonb(least(99, coalesce((effect->>'duration')::int, 0) + 1)))
-          else effect end
-        order by ordinality
-      ), '[]'::jsonb)
-      into v_statuses
-      from jsonb_array_elements(v_statuses) with ordinality as entries(effect, ordinality);
-    else
-      v_statuses := v_statuses || jsonb_build_array(jsonb_build_object(
-        'id', gen_random_uuid()::text, 'key', v_status_key, 'name', v_status_name, 'kind', v_status_kind, 'duration', 1
-      ));
-    end if;
+    v_statuses := public.add_battle_effect(v_statuses, v_status_key);
   elsif v_action = 'set-duration' then
     if nullif(trim(coalesce(p_status_id, '')), '') is null then raise exception 'Choose an effect to edit.'; end if;
     select coalesce(jsonb_agg(

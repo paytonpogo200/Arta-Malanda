@@ -22,7 +22,8 @@ export async function POST(request: NextRequest) {
     ? await database.rpc('undo_battle_action', { p_session_token: token, p_battle_id: body.battleId, p_action_id: body.undoId })
     : await database.rpc('adjust_battle_resources', {
       p_session_token: token, p_battle_id: body.battleId, p_character_ids: body.mode === 'reset' ? null : body.characterIds,
-      p_mode: body.mode, p_health: body.health ?? null, p_mana: body.mana ?? null
+      p_mode: body.mode, p_health: body.health ?? null, p_mana: body.mana ?? null,
+      p_effects: body.mode === 'reset' ? [] : body.effects ?? []
     });
   if (error) return NextResponse.json({ error: error.message }, { status: 400 });
   return NextResponse.json(normalizeBattleRoomPayload(data));

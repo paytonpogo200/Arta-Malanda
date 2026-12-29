@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Clock3, CopyPlus, Eye, FlaskConical, Heart, HeartPulse, Loader2, Plus, ShieldAlert, ShieldCheck, SlidersHorizontal, Sparkles, Swords, Trash2, Undo2, UserRound, XCircle } from 'lucide-react';
-import { BattleAdjustments, type ResourceEdit } from '@/components/battle/BattleAdjustments';
+import { BATTLE_EFFECT_OPTIONS, BattleAdjustments, type ResourceEdit } from '@/components/battle/BattleAdjustments';
 import { BattleMap } from '@/components/battle/BattleMap';
 import { CombatStatusBadges } from '@/components/battle/CombatStatusBadges';
 import { CharacterAvatar } from '@/components/characters/CharacterAvatar';
@@ -23,22 +23,6 @@ type TokenView = Combatant & { character: Character | undefined };
 
 const DM_VIEW = 'dm';
 const SPECTATOR_VIEW = 'spectator';
-
-const BATTLE_EFFECT_OPTIONS: Array<{ key: string; name: string; kind: 'buff' | 'debuff'; description: string }> = [
-  { key: 'better-dice', name: 'Better Dice', kind: 'buff', description: 'Marks improved dice rolls.' },
-  { key: 'bleeding', name: 'Bleeding', kind: 'debuff', description: 'Prevents every form of healing while active.' },
-  { key: 'burning', name: 'Burning', kind: 'debuff', description: 'Deals 10 damage on Start Turn and prevents every form of healing.' },
-  { key: 'counterattack', name: 'Counterattack', kind: 'buff', description: 'Marks the target as ready to counterattack.' },
-  { key: 'invisible', name: 'Invisible', kind: 'buff', description: 'Marks the target as invisible.' },
-  { key: 'ironskin', name: 'Ironskin', kind: 'buff', description: 'Marks the target with hardened defenses.' },
-  { key: 'poison', name: 'Poison', kind: 'debuff', description: 'Adds a separate stack that deals 5 damage on Start Turn.' },
-  { key: 'slowness', name: 'Slowness', kind: 'debuff', description: 'Marks reduced movement or speed.' },
-  { key: 'stoke-the-flames', name: 'Stoke the Flames', kind: 'buff', description: 'A persistent stack counter that does not expire on Start Turn.' },
-  { key: 'strength', name: 'Strength', kind: 'buff', description: 'Marks increased physical strength.' },
-  { key: 'stunned', name: 'Stunned', kind: 'debuff', description: 'Marks the target as stunned.' },
-  { key: 'swiftness', name: 'Swiftness', kind: 'buff', description: 'Marks increased movement or speed.' },
-  { key: 'weakness', name: 'Weakness', kind: 'debuff', description: 'Marks reduced physical power.' }
-];
 
 const EMPTY_ROOM: BattleRoomPayload = {
   battle: null,
