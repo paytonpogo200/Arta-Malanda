@@ -4,7 +4,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { SelectField, TextField } from '@/components/ui/Field';
 import { EDITABLE_MODIFIER_FIELDS, modifierEntries, modifierLabel, modifierText, modifierToneClass } from '@/features/inventory/itemDetails';
-import type { Character, ClassTemplate, EquipmentEffect, EquipmentStat, LoadoutModifiers } from '@/lib/types';
+import type { Character, ClassTemplate, EquipmentEffect, LoadoutModifiers } from '@/lib/types';
 
 type EffectClass = Pick<ClassTemplate, 'key' | 'name'>;
 
@@ -20,9 +20,15 @@ export function EquipmentEffectsEditor({
     <div className="mt-3 grid gap-3">
       {effects.map((effect, index) => <fieldset key={index} className="grid min-w-0 grid-cols-2 gap-2 rounded-lg border border-[var(--line)] p-2 text-sm sm:grid-cols-[minmax(0,1.25fr)_minmax(0,.85fr)_minmax(0,.7fr)_minmax(0,1fr)_auto] sm:items-end">
         <legend className="sr-only">Effect {index + 1}</legend>
-        <label>Statistic<SelectField aria-label="Statistic" value={effect.stat} onChange={event => update(index, { stat: event.target.value as EquipmentStat })}>
+        <label>Statistic<SelectField aria-label="Statistic" value={effect.stat} onChange={event => update(index, { stat: event.target.value as EquipmentEffect['stat'], customLabel: event.target.value === 'other' ? '' : undefined })}>
           {EDITABLE_MODIFIER_FIELDS.map(field => <option key={field.key} value={field.key}>{field.label}</option>)}
+          <option value="other">Other</option>
         </SelectField></label>
+        {effect.stat === 'other' && <label className="col-span-full sm:row-start-2">Custom statistic
+          <TextField required maxLength={60} placeholder="Crit Chance" value={effect.customLabel ?? ''}
+            onChange={event => update(index, { customLabel: event.target.value })} />
+          <span className="block text-xs text-[var(--muted)]">Display only</span>
+        </label>}
         <label>Adjustment<SelectField aria-label="Adjustment" value={effect.mode} onChange={event => update(index, { mode: event.target.value === 'percent' ? 'percent' : 'flat' })}>
           <option value="flat">Flat</option><option value="percent">Percent</option>
         </SelectField></label>
@@ -51,7 +57,7 @@ export function EquipmentEffectList({ flat, effects = [], classes = [], characte
   if (legacy.length) groups.set('', legacy);
   for (const effect of effects) {
     const key = effect.classKey ?? '';
-    const line = { label: modifierLabel(effect.stat), value: effect.value, percent: effect.mode === 'percent' };
+    const line = { label: effect.stat === 'other' ? effect.customLabel?.trim() || 'Other' : modifierLabel(effect.stat), value: effect.value, percent: effect.mode === 'percent' };
     const group = groups.get(key);
     if (group) group.push(line); else groups.set(key, [line]);
   }

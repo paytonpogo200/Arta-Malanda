@@ -3,6 +3,8 @@ import type { Spell, SpellType } from '@/lib/types';
 export const spellTypes: SpellType[] = [
   'Ember',
   'Frost',
+  'Water',
+  'Poison',
   'Lightning',
   'Earth',
   'Wind',
@@ -10,8 +12,7 @@ export const spellTypes: SpellType[] = [
   'Defensive Support',
   'Offensive Support',
   'Enhancement',
-  'Utility',
-  'Poison'
+  'Utility'
 ];
 
 export function normalizeSpellType(value?: string): SpellType {

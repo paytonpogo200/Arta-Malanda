@@ -10,9 +10,10 @@ export function normalizeEquipmentEffects(value: unknown): EquipmentEffect[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((raw: unknown) => {
     if (!raw || typeof raw !== 'object') return [];
-    const { stat, mode, value, classKey } = raw as Record<string, unknown>;
-    if (!EQUIPMENT_STATS.includes(stat as EquipmentStat) || (mode !== 'flat' && mode !== 'percent') || typeof value !== 'number' || !Number.isFinite(value)) return [];
-    return [{ stat: stat as EquipmentStat, mode, value, ...(typeof classKey === 'string' && classKey ? { classKey } : {}) }];
+    const { stat, mode, value, classKey, customLabel } = raw as Record<string, unknown>;
+    if (stat === 'other' && (typeof customLabel !== 'string' || !customLabel.trim() || customLabel.trim().length > 60)) return [];
+    if ((stat !== 'other' && !EQUIPMENT_STATS.includes(stat as EquipmentStat)) || (mode !== 'flat' && mode !== 'percent') || typeof value !== 'number' || !Number.isFinite(value)) return [];
+    return [{ stat: stat as EquipmentEffect['stat'], mode, value, ...(stat === 'other' ? { customLabel: String(customLabel).trim() } : {}), ...(typeof classKey === 'string' && classKey ? { classKey } : {}) }];
   });
 }
 

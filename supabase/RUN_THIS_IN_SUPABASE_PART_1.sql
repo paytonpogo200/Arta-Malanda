@@ -2349,9 +2349,12 @@ begin
   end if;
   for v_effect in select value from jsonb_array_elements(p_value->'effects') loop
     if jsonb_typeof(v_effect) <> 'object' then raise exception 'Invalid equipment effect.'; end if;
-    if exists (select 1 from jsonb_object_keys(v_effect) as key where key not in ('stat','mode','value','classKey'))
+    if exists (select 1 from jsonb_object_keys(v_effect) as key where key not in ('stat','mode','value','classKey','customLabel'))
       or coalesce(v_effect->>'stat','') not in ('strength','accuracy','intelligence','vitality','recovery','mana_regen','charisma',
-        'wisdom_cunning','perception','alchemy','stealth','agility','defense','magic_resist','health','mana')
+        'wisdom_cunning','perception','alchemy','stealth','agility','defense','magic_resist','health','mana','other')
+      or (v_effect->>'stat' = 'other' and (jsonb_typeof(v_effect->'customLabel') is distinct from 'string'
+        or coalesce(v_effect->>'customLabel','') !~ '[^[:space:]]' or length(v_effect->>'customLabel') > 60))
+      or (v_effect->>'stat' <> 'other' and v_effect ? 'customLabel')
       or coalesce(v_effect->>'mode','') not in ('flat','percent')
       or jsonb_typeof(v_effect->'value') is distinct from 'number'
       or (v_effect ? 'classKey' and (jsonb_typeof(v_effect->'classKey') is distinct from 'string'
@@ -2472,6 +2475,7 @@ returns jsonb language sql stable set search_path = public, pg_temp as $$
       case when e.value->>'mode'='percent' then (e.value->>'value')::numeric / 100 else 0 end
     from equipped i cross join lateral jsonb_array_elements(public.inventory_equipment_effects(i)) e
     where (i.loadout_slot in ('weapon','armor','shield') or i.loadout_slot like 'accessory-%')
+      and e.value->>'stat' <> 'other'
       and (not e.value ? 'classKey' or e.value->>'classKey'=p_character.class_key)
     union all
     select household.stat, household.flat, 0::numeric
@@ -10051,6 +10055,8 @@ join (values
   ('brewery', 'Brew Potion', 'standard', 100, 0),
   ('spell_registrar', 'Ember Spells', 'standard', 10, 0),
   ('spell_registrar', 'Frost Spells', 'standard', 20, 0),
+  ('spell_registrar', 'Water Spells', 'standard', 21, 0),
+  ('spell_registrar', 'Poison Spells', 'standard', 22, 0),
   ('spell_registrar', 'Lightning Spells', 'standard', 30, 0),
   ('spell_registrar', 'Earth Spells', 'standard', 40, 0),
   ('spell_registrar', 'Wind Spells', 'standard', 50, 0),
@@ -10059,12 +10065,19 @@ join (values
   ('spell_registrar', 'Offensive Support Spells', 'standard', 80, 0),
   ('spell_registrar', 'Enhancement Spells', 'standard', 90, 0),
   ('spell_registrar', 'Utility Spells', 'standard', 100, 0),
-  ('spell_registrar', 'Poison Spells', 'standard', 110, 0),
   ('stable', 'Sale Stalls', 'sale', 10, 6),
   ('stable', 'Rental Stalls', 'rent', 20, 6),
   ('stable', 'Holding Pens', 'holding', 30, 6)
 ) as seed(blueprint_type, section_name, section_type, display_order, slot_count) on seed.blueprint_type = v.blueprint_type
 on conflict (vendor_id, section_key) do nothing;
+
+-- Keep the two additional schools beside Frost in existing registrars.
+update public.shop_sections s
+set display_order = case s.section_key when 'water-spells' then 21 else 22 end
+from public.shop_vendors v
+where v.id = s.vendor_id and v.blueprint_type = 'spell_registrar'
+  and s.section_key in ('water-spells', 'poison-spells')
+  and s.display_order is distinct from case s.section_key when 'water-spells' then 21 else 22 end;
 
 update public.shop_sections s
 set section_type = case
@@ -10470,6 +10483,7 @@ begin
     v_research_type := case lower(trim(coalesce(p_purchase_option, '')))
       when 'ember' then 'Ember'
       when 'frost' then 'Frost'
+      when 'water' then 'Water'
       when 'poison' then 'Poison'
       when 'lightning' then 'Lightning'
       when 'earth' then 'Earth'
@@ -11075,7 +11089,7 @@ begin
     select 1 from public.spell_catalog where spell_key = v_product.catalog_item_key
   ) then
     v_spell_type := case
-      when regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i')
+      when regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Water', 'Poison', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then regexp_replace(v_product.shop_section, '\s+Spells$', '', 'i')
       else 'Utility'
     end;
     v_spell_key := coalesce(nullif(v_product.catalog_item_key, ''), public.catalog_key_for_name(v_product.item_name));
@@ -13060,6 +13074,7 @@ begin
   v_spell_type := case v_key
     when 'ember' then 'Ember'
     when 'frost' then 'Frost'
+      when 'water' then 'Water'
       when 'poison' then 'Poison'
     when 'lightning' then 'Lightning'
     when 'earth' then 'Earth'

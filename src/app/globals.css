@@ -721,6 +721,7 @@ h3,
 
 .spell-type-ember { border-color: #fb923c; background: linear-gradient(145deg, rgba(249, 115, 22, .36), rgba(58, 24, 8, .94)); }
 .spell-type-frost { border-color: #67e8f9; background: linear-gradient(145deg, rgba(34, 211, 238, .34), rgba(7, 42, 55, .94)); }
+.spell-type-water { border-color: #4169e1; background: linear-gradient(145deg, #4169e1, #102b86); color: #f5f8ff; }
 .spell-type-lightning { border-color: #fde047; background: linear-gradient(145deg, rgba(250, 204, 21, .36), rgba(62, 51, 7, .94)); }
 .spell-type-earth { border-color: #c4a16a; background: linear-gradient(145deg, rgba(169, 123, 63, .38), rgba(54, 36, 18, .94)); }
 .spell-type-wind { border-color: #f8fafc; background: linear-gradient(145deg, rgba(248, 250, 252, .3), rgba(50, 56, 61, .9)); }

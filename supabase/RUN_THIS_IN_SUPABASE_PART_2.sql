@@ -140,7 +140,7 @@ alter table public.spell_catalog
 
 alter table public.spell_catalog
   drop constraint if exists spell_catalog_spell_type_valid,
-  add constraint spell_catalog_spell_type_valid check (spell_type in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison'));
+  add constraint spell_catalog_spell_type_valid check (spell_type in ('Ember', 'Frost', 'Water', 'Poison', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility'));
 
 alter table public.character_spells
   drop constraint if exists character_spells_character_id_spell_id_key,
@@ -468,6 +468,8 @@ begin
     ('brewery', 'Brew Potion', 'standard', 100, 0),
     ('spell_registrar', 'Ember Spells', 'standard', 10, 0),
     ('spell_registrar', 'Frost Spells', 'standard', 20, 0),
+    ('spell_registrar', 'Water Spells', 'standard', 21, 0),
+    ('spell_registrar', 'Poison Spells', 'standard', 22, 0),
     ('spell_registrar', 'Lightning Spells', 'standard', 30, 0),
     ('spell_registrar', 'Earth Spells', 'standard', 40, 0),
     ('spell_registrar', 'Wind Spells', 'standard', 50, 0),
@@ -476,7 +478,6 @@ begin
     ('spell_registrar', 'Offensive Support Spells', 'standard', 80, 0),
     ('spell_registrar', 'Enhancement Spells', 'standard', 90, 0),
     ('spell_registrar', 'Utility Spells', 'standard', 100, 0),
-    ('spell_registrar', 'Poison Spells', 'standard', 110, 0),
     ('stable', 'Sale Stalls', 'sale', 10, 6),
     ('stable', 'Rental Stalls', 'rent', 20, 6),
     ('stable', 'Holding Pens', 'holding', 30, 6)
@@ -567,8 +568,8 @@ begin
 
   if v_kind = 'spell' then
     v_spell_type := case
-      when v_section in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then v_section
-      when regexp_replace(v_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then regexp_replace(v_section, '\s+Spells$', '', 'i')
+      when v_section in ('Ember', 'Frost', 'Water', 'Poison', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then v_section
+      when regexp_replace(v_section, '\s+Spells$', '', 'i') in ('Ember', 'Frost', 'Water', 'Poison', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then regexp_replace(v_section, '\s+Spells$', '', 'i')
       else 'Utility'
     end;
     v_section := v_spell_type || ' Spells';
@@ -3995,7 +3996,7 @@ begin
     name = case when v_patch ? 'name' then coalesce(nullif(trim(v_patch->>'name'), ''), name) else name end,
     school = case when v_patch ? 'school' then coalesce(nullif(v_patch->>'school', ''), school) else school end,
     spell_type = case
-      when v_patch ? 'type' and v_patch->>'type' in ('Ember', 'Frost', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility', 'Poison') then v_patch->>'type'
+      when v_patch ? 'type' and v_patch->>'type' in ('Ember', 'Frost', 'Water', 'Poison', 'Lightning', 'Earth', 'Wind', 'Energy', 'Defensive Support', 'Offensive Support', 'Enhancement', 'Utility') then v_patch->>'type'
       else spell_type
     end,
     mana_cost = case when v_patch ? 'manaCost' then greatest(0, (v_patch->>'manaCost')::int) else mana_cost end,

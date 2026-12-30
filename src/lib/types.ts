@@ -90,7 +90,7 @@ export type LoadoutModifierKey =
   | 'max_mana';
 export type LoadoutModifiers = Partial<Record<LoadoutModifierKey, number>>;
 export type EquipmentStat = AttributeKey | 'defense' | 'magic_resist' | 'health' | 'mana';
-export type EquipmentEffect = { stat: EquipmentStat; mode: 'flat' | 'percent'; value: number; classKey?: string };
+export type EquipmentEffect = { stat: EquipmentStat | 'other'; customLabel?: string; mode: 'flat' | 'percent'; value: number; classKey?: string };
 export type EffectiveStats = Record<EquipmentStat, number>;
 export type ItemAbility = {
   kind: 'active' | 'passive'; name: string; description: string;
@@ -394,7 +394,7 @@ export type ShopVendor = {
 };
 
 export type SpellSchool = 'arcane' | 'restoration' | 'nature' | 'alchemy' | 'rune' | 'shadow' | 'martial';
-export type SpellType = 'Ember' | 'Frost' | 'Lightning' | 'Earth' | 'Wind' | 'Energy' | 'Defensive Support' | 'Offensive Support' | 'Enhancement' | 'Utility' | 'Poison';
+export type SpellType = 'Ember' | 'Frost' | 'Water' | 'Poison' | 'Lightning' | 'Earth' | 'Wind' | 'Energy' | 'Defensive Support' | 'Offensive Support' | 'Enhancement' | 'Utility';
 
 export type Spell = {
   id: string;

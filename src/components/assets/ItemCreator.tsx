@@ -128,6 +128,7 @@ export function ItemCreator({
     if (draft.type==='storage' && (draft.storageCapacity<1 || draft.storageCapacity>500)) return 'Enter a storage capacity from 1 to 500.';
     if (draft.properties.filter(line => line.trim()).length>24 || draft.properties.some(line => line.trim().length>160)) return 'Use up to 24 properties of 160 characters each.';
     if (draft.abilities?.some(ability => !ability.name.trim() || !ability.description.trim())) return 'Give every ability a name and description.';
+    if (draft.effects?.some(effect => effect.stat === 'other' && !effect.customLabel?.trim())) return 'Enter a name for each custom statistic.';
     if (draft.effects?.some(effect => !Number.isFinite(effect.value) || Math.abs(effect.value)>10000 || Math.abs(effect.value*100-Math.round(effect.value*100))>1e-7)) return 'Use modifier values with up to two decimals between -10000 and 10000.';
     if (mode==='edit') {
       if (instance && (!Number.isFinite(enteredQuantity) || enteredQuantity < stepQuantity || enteredQuantity > instance.quantity
