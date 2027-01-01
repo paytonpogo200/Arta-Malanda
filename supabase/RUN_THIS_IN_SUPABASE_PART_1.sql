@@ -1419,6 +1419,22 @@ set
   passives = excluded.passives,
   token_color = excluded.token_color;
 
+insert into public.class_templates (
+  class_key, name, role, armor, identity, base_hp, base_mana, base_magic_resist,
+  inventory_slots, spell_slots, attributes, passives, token_color
+) values (
+  'vampiric', 'Vampiric', 'Hybrid · Decent sustain', 'Medium armor',
+  'Mythic creatures with a taste for blood and a distaste for sunlight. They are brawler/mage hybrids and good at just about everything, but their weaknesses provide some tedious planning to work around.',
+  110, 80, 8, 14, 4,
+  '{"strength":2,"accuracy":-1,"intelligence":2,"vitality":1,"recovery":0,"mana_regen":2,"charisma":3,"wisdom_cunning":3,"perception":2,"alchemy":0,"stealth":0,"agility":0}'::jsonb,
+  jsonb_build_array(
+    'If the Target is below 2/3 health, restore 50% of melee damage dealt. If the target is below 1/3 health, restore 100% of melee damage dealt. Max heal of 30HP from this passive per turn. This includes opportunity attacks.',
+    'Healing potions are not effective, and instead deal damage equal to their heal.'
+  ),
+  '#922443'
+)
+on conflict (class_key) do nothing;
+
 with class_resist_adjustments(class_key, old_magic_resist, new_magic_resist) as (
   values
     ('alchemist', 8, 5),

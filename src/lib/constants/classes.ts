@@ -266,6 +266,25 @@ export const CLASS_TEMPLATES: ClassTemplate[] = [
     tokenColor: '#926d9f'
   },
   {
+    id: 'class-vampiric',
+    key: 'vampiric',
+    name: 'Vampiric',
+    role: 'Hybrid · Decent sustain',
+    armor: 'Medium armor',
+    identity: 'Mythic creatures with a taste for blood and a distaste for sunlight. They are brawler/mage hybrids and good at just about everything, but their weaknesses provide some tedious planning to work around.',
+    inventorySlots: 14,
+    spellSlots: 4,
+    baseHp: 110,
+    baseMana: 80,
+    baseMagicResist: 8,
+    attributes: stats({ strength: 2, accuracy: -1, intelligence: 2, vitality: 1, recovery: 0, mana_regen: 2, charisma: 3, wisdom_cunning: 3, perception: 2, alchemy: 0, stealth: 0, agility: 0 }),
+    passives: [
+      'If the Target is below 2/3 health, restore 50% of melee damage dealt. If the target is below 1/3 health, restore 100% of melee damage dealt. Max heal of 30HP from this passive per turn. This includes opportunity attacks.',
+      'Healing potions are not effective, and instead deal damage equal to their heal.'
+    ],
+    tokenColor: '#922443'
+  },
+  {
     id: 'class-warden',
     key: 'warden',
     name: 'Warden',
