@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { BookReader, pagesFromBookContent } from '@/components/books/BookReader';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
 import { EquipmentEffectList } from '@/components/inventory/EquipmentEffects';
-import { isPeacefulRestorationBook, itemHasEnhancementVisual, itemTypeLabel, peacefulRestorationForm, spellBookVisualClass, spellForEnchantment } from '@/features/inventory/itemDetails';
+import { isPoisonBook, poisonBookDescription, isTwoFormBook, itemHasEnhancementVisual, itemTypeLabel, peacefulRestorationForm, spellBookVisualClass, spellForEnchantment } from '@/features/inventory/itemDetails';
 import { rarityClass } from '@/lib/utils/rarity';
 import { potionEffectText } from '@/lib/utils/potions';
 import { spellManaText } from '@/lib/utils/spells';
@@ -44,15 +44,15 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
       <div className="min-w-0 flex-1">
          <p className="item-rarity-name text-lg font-black leading-5">{itemDisplayName(item)}</p>
          <p className="item-rarity-label mt-1 text-xs font-black uppercase tracking-wider text-[var(--muted)]">{itemTypeLabel(item.type)} · {item.rarity} · Quantity {item.quantity}</p>
-        {isPeacefulRestorationBook(item) && (
+        {isTwoFormBook(item) && (
           <div className="mt-3 grid gap-3">
             <p className={`rounded-xl border border-black/25 bg-black/20 p-3 text-xs font-black uppercase tracking-wider ${peacefulRestorationForm(item) === 1 ? 'text-[#78d878]' : 'text-[#56e2c2]'}`}>
               Current form: Form {peacefulRestorationForm(item)} - 40 Mana - inventory item
             </p>
-            <div className={`${peacefulRestorationForm(item) === 1 ? 'spell-book-form-one' : 'spell-book-form-two'} rounded-xl border p-3 text-sm leading-6`}>
+            <div className={`${spellBookVisualClass(item)} rounded-xl border p-3 text-sm leading-6`}>
               <p className="font-black">Form {peacefulRestorationForm(item)}</p>
               <p>
-                {peacefulRestorationForm(item) === 1
+                {isPoisonBook(item) ? poisonBookDescription(item) : peacefulRestorationForm(item) === 1
                   ? 'Heals an ally for 75 HP and restores 25 Mana. If the caster is on fire, it instead heals 20 HP and restores 10 Mana.'
                   : 'Restores 75 Mana and heals 25 HP. This form cannot be used while the caster is on fire.'}
               </p>
@@ -72,7 +72,7 @@ export function ItemInspection({ item, classes = [], spells = [], character, equ
             />
           </div>
         )}
-        {item.itemDescription && item.type !== 'book' && !isPeacefulRestorationBook(item) && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-[var(--paper)]">{exaltedWeaponText(item.itemDescription)}</p>}
+        {item.itemDescription && item.type !== 'book' && !isTwoFormBook(item) && <p className="mt-3 whitespace-pre-line text-sm leading-6 text-[var(--paper)]">{exaltedWeaponText(item.itemDescription)}</p>}
         {!!item.properties?.length && <ul className="mt-2 list-disc break-words pl-5 text-sm">{item.properties.map((property,index) => <li key={index}>{exaltedWeaponText(property)}</li>)}</ul>}
         {potionEffect && (
           <div className="mt-3 rounded-xl border border-[#56e2c2]/30 bg-[#56e2c2]/10 p-3 text-sm leading-6 text-[var(--paper)]">

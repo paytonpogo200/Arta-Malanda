@@ -1747,3 +1747,25 @@ h3,
     transition-duration: 0.001ms !important;
   }
 }
+
+.venom-book.venom-book {
+  border-color: #a4e913;
+  color: #ceff69;
+  background: radial-gradient(ellipse at 15% 0%, #456905, transparent 65%), #030600;
+  box-shadow: inset 0 0 15px #8ed00038;
+}
+.venom-book.venom-prolong {
+  background: radial-gradient(ellipse at 85% 100%, #395400, transparent 60%), #020400;
+  border-color: #79b910;
+}
+.venom-book .inventory-slot-icon, .venom-book .eyebrow, .venom-book p.uppercase,
+.venom-book .inventory-slot-icon ~ span:last-child { color: #c2ff42; }
+
+.venom-book.rarity-ascendant {
+  --ascendant-edge: #9fd42a;
+  --ascendant-icon: #bcff35;
+  --ascendant-label: #bcf652;
+  --ascendant-name: #edffbb;
+  --rarity-shine: linear-gradient(115deg, transparent 20%, #b4ff2438 45%, transparent 70%);
+}
+.venom-book.rarity-ascendant::before { background: var(--rarity-shine); }

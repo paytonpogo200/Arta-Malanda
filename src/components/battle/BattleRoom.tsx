@@ -773,6 +773,10 @@ export function BattleRoom({ profile }: { profile: Profile }) {
             onResourceChanged={(patch) => updateLocalCombatant(viewedCombatant.id, patch)}
             spellBookTargets={spellBookTargets}
             onSpellBookUsed={(result) => {
+              if (result.targetCombatantId) {
+                void loadRoom(false);
+                return;
+              }
               const caster = room.combatants.find((entry) => entry.characterId === result.characterId);
               if (caster) updateLocalCombatant(caster.id, { currentMana: result.currentMana });
               const target = room.combatants.find((entry) => entry.characterId === result.targetCharacterId);

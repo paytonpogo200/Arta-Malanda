@@ -103,11 +103,26 @@ export function isPeacefulRestorationBook(item: Pick<InventoryItem, 'name' | 'ty
   return item.type === 'spell book' && item.name.trim().toLowerCase() === 'peaceful restoration spell book';
 }
 
+export function isPoisonBook(item: Pick<InventoryItem, 'name' | 'type'>) {
+  return item.type === 'spell book' && item.name.trim().toLowerCase() === 'intoxicate and prolong spell book';
+}
+
+export function isTwoFormBook(item: Pick<InventoryItem, 'name' | 'type'>) {
+  return isPeacefulRestorationBook(item) || isPoisonBook(item);
+}
+
+export function poisonBookDescription(item: Pick<InventoryItem, 'spellBookForm'>) {
+  return item.spellBookForm === 2
+    ? 'Prolong · Add 3 turns to every active Poison stack on one target, up to 99 turns per stack.'
+    : 'Intoxicate · Apply 8 separate Poison stacks to one target for 1 turn each.';
+}
+
 export function peacefulRestorationForm(item: Pick<InventoryItem, 'spellBookForm'>): 1 | 2 {
   return item.spellBookForm === 2 ? 2 : 1;
 }
 
 export function spellBookVisualClass(item: Pick<InventoryItem, 'name' | 'type' | 'spellBookForm'>) {
+  if (isPoisonBook(item)) return item.spellBookForm === 2 ? 'venom-book venom-prolong' : 'venom-book';
   if (!isPeacefulRestorationBook(item)) return '';
   return peacefulRestorationForm(item) === 2 ? 'spell-book-form-two' : 'spell-book-form-one';
 }

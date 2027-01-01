@@ -25,7 +25,9 @@ import { useDragAutoScroll } from '@/hooks/useDragAutoScroll';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import {
   canApplyRune,
-  isPeacefulRestorationBook,
+  isPoisonBook,
+  isTwoFormBook,
+  poisonBookDescription,
   peacefulRestorationForm,
   spellBookVisualClass
 } from '@/features/inventory/itemDetails';
@@ -58,6 +60,8 @@ type SpellBookUseResult = {
   manaSpent: number;
   spellName: string;
   form: number;
+  targetCombatantId?: string;
+  stackCount?: number;
   healedHp: number;
   restoredMana: number;
   casterOnFire: boolean;
@@ -199,6 +203,7 @@ export function InventoryPanel({
   const [targetPreviewLoading, setTargetPreviewLoading] = useState(false);
   const [targetPreviewError, setTargetPreviewError] = useState('');
   const [giftOpen, setGiftOpen] = useState(character.giftInventoryOpen);
+  const [poisonTargets, setPoisonTargets] = useState<Array<{ id: string; name: string; stacks: number }>>([]);
   const [spellBookCastModal, setSpellBookCastModal] = useState<{ item: InventoryItem; targetCharacterId: string; casterOnFire: boolean } | null>(null);
   const inventoryLoadedRef = useRef(false);
   const loadedCharacterIdRef = useRef(character.id);
@@ -574,7 +579,7 @@ export function InventoryPanel({
   }
 
   async function changeSpellBookForm(item: InventoryItem) {
-    if (!canManage || !isPeacefulRestorationBook(item)) return;
+    if (!canManage || !isTwoFormBook(item)) return;
     const nextForm: 1 | 2 = peacefulRestorationForm(item) === 1 ? 2 : 1;
     const optimisticItems = items.map((entry) => entry.id === item.id ? { ...entry, spellBookForm: nextForm } : entry);
     await patchItemState(item.id, { spellBookForm: nextForm }, optimisticItems);
@@ -593,11 +598,36 @@ export function InventoryPanel({
     await patchItemState(item.id, { storageActive }, optimisticItems);
   }
 
-  function openSpellBookCast(item: InventoryItem) {
-    if (!isPeacefulRestorationBook(item)) return;
+  async function openSpellBookCast(item: InventoryItem) {
+    if (!isTwoFormBook(item)) return;
+    setError('');
+    setNotice('');
+    if (isPoisonBook(item)) {
+      setSaving(true);
+      try {
+        const response = await fetch('/api/battle', { cache: 'no-store' });
+        const room = await response.json();
+        if (!response.ok) throw new Error(room.error || 'Could not load the battlefield.');
+        const participants: Array<{ id: string; characterId: string; statuses: Array<{ key: string; duration: number | null }> }> = room.combatants;
+        if (!participants.some(entry => entry.characterId === character.id)) throw new Error('Join an active battle to cast this spell.');
+        const names = new Map<string, string>();
+        for (const entry of room.characters as Character[]) names.set(entry.id, entry.name);
+        const targets = participants.filter(entry => entry.characterId !== character.id).map(entry => ({
+          id: entry.id,
+          name: names.get(entry.characterId) ?? 'Combatant',
+          stacks: entry.statuses.filter(status => status.key === 'poison' && (status.duration ?? 0) > 0).length
+        }));
+        setPoisonTargets(targets);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'Could not load targets.');
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
     setSpellBookCastModal({
       item,
-      targetCharacterId: peacefulRestorationTargets[0]?.id ?? '',
+      targetCharacterId: isPoisonBook(item) ? '' : peacefulRestorationTargets[0]?.id ?? '',
       casterOnFire: false
     });
   }
@@ -622,7 +652,11 @@ export function InventoryPanel({
       const result = payload as SpellBookUseResult;
       onResourceChanged?.({ currentMana: result.currentMana });
       onSpellBookUsed?.(result);
-      setNotice(`Peaceful Restoration form ${result.form} restored ${result.healedHp} HP and ${result.restoredMana} Mana.`);
+      if (isPoisonBook(spellBookCastModal.item)) {
+        setNotice(result.form === 1 ? 'Intoxicate applied 8 Poison stacks for 1 turn each.' : `Prolong extended ${result.stackCount} Poison stacks by 3 turns (maximum 99).`);
+      } else {
+        setNotice(`Peaceful Restoration form ${result.form} restored ${result.healedHp} HP and ${result.restoredMana} Mana.`);
+      }
       setSpellBookCastModal(null);
       setModal(null);
       await loadInventory(false);
@@ -1796,13 +1830,13 @@ export function InventoryPanel({
                   )}
                 </div>
               )}
-              {!isRecovering && modal.source !== 'wagon' && canManage && isPeacefulRestorationBook(modal.item) && (
+              {!isRecovering && modal.source !== 'wagon' && canManage && isTwoFormBook(modal.item) && (
                 <div className="grid gap-2 rounded-2xl border border-[#55f2e8]/35 bg-black/15 p-3 sm:grid-cols-2">
                   <Button variant="secondary" disabled={saving} onClick={() => changeSpellBookForm(modal.item!)}>
                     Change to form {peacefulRestorationForm(modal.item) === 1 ? 2 : 1}
                   </Button>
-                  <Button variant="teal" disabled={saving || peacefulRestorationTargets.length === 0} onClick={() => openSpellBookCast(modal.item!)}>
-                    {peacefulRestorationTargets.length ? 'Use Peaceful Restoration' : 'No ally target'}
+                  <Button variant="teal" disabled={saving || (!isPoisonBook(modal.item) && peacefulRestorationTargets.length === 0)} onClick={() => openSpellBookCast(modal.item!)}>
+                    {isPoisonBook(modal.item) ? 'Use Intoxicate and Prolong' : peacefulRestorationTargets.length ? 'Use Peaceful Restoration' : 'No ally target'}
                   </Button>
                 </div>
               )}
@@ -1988,7 +2022,32 @@ export function InventoryPanel({
         destination={{characterId:character.id,parentItemId:modal.parentItemId,slotIndex:modal.slot}}
         classes={classes} spells={spells} characters={tradeCharacters ?? [character]} onClose={() => setWizard(null)}
         onSaved={() => { setWizard(null);setModal(null);void loadInventory(false);void loadWagons(); }} />}
-      {spellBookCastModal && (
+      {spellBookCastModal && isPoisonBook(spellBookCastModal.item) && (
+        <Modal title="Intoxicate and Prolong" onClose={() => setSpellBookCastModal(null)}>
+          <div className="grid gap-4">
+            <div className={`rounded-2xl border p-4 ${spellBookVisualClass(spellBookCastModal.item)}`}>
+              <p className="eyebrow">Form {peacefulRestorationForm(spellBookCastModal.item)} · 40 Mana</p>
+              <p className="mt-2 font-bold">{poisonBookDescription(spellBookCastModal.item)}</p>
+            </div>
+            <label>Battle target
+              <SelectField value={spellBookCastModal.targetCharacterId} onChange={event => setSpellBookCastModal({ ...spellBookCastModal, targetCharacterId: event.target.value })}>
+                <option value="">{poisonTargets.length ? 'Choose one combatant' : 'No other combatants available'}</option>
+                {poisonTargets.map(target => (
+                  <option key={target.id} value={target.id} disabled={spellBookCastModal.item.spellBookForm === 2 && !target.stacks}>
+                    {target.name} · {target.stacks} Poison {target.stacks === 1 ? 'stack' : 'stacks'}
+                  </option>
+                ))}
+              </SelectField>
+            </label>
+            {error && <p role="alert" className="text-sm text-[var(--red)]">{error}</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <Button type="button" variant="secondary" onClick={() => setSpellBookCastModal(null)}>Cancel</Button>
+              <Button type="button" className="border-lime-400 !bg-lime-400 !text-black" disabled={saving || !spellBookCastModal.targetCharacterId} onClick={useSpellBook}>Cast · 40 Mana</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {spellBookCastModal && !isPoisonBook(spellBookCastModal.item) && (
         <Modal title="Use Peaceful Restoration" onClose={() => setSpellBookCastModal(null)}>
           <div className="grid gap-3">
             <div className={`rounded-2xl border p-4 ${spellBookVisualClass(spellBookCastModal.item)}`}>

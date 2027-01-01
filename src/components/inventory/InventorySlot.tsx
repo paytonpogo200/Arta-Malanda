@@ -4,7 +4,7 @@ import { itemDisplayName } from '@/features/catalog/exaltedWeapon';
 import { memo } from 'react';
 import { Plus } from 'lucide-react';
 import { ItemIcon } from '@/components/inventory/ItemIcon';
-import { itemHasEnhancementVisual, peacefulRestorationForm, spellBookVisualClass } from '@/features/inventory/itemDetails';
+import { isPoisonBook, itemHasEnhancementVisual, peacefulRestorationForm, spellBookVisualClass } from '@/features/inventory/itemDetails';
 import { rarityClass } from '@/lib/utils/rarity';
 import type { InventoryItem } from '@/lib/types';
 
@@ -73,7 +73,7 @@ export const InventorySlot = memo(function InventorySlot({
             <span className="w-full truncate text-[9px] font-black uppercase tracking-wide text-[var(--muted)]">{item.name}</span>
           )}
           {item.type === 'spell book' && (
-            <span className={`w-full truncate text-[9px] font-black uppercase tracking-wide ${peacefulRestorationForm(item) === 1 ? 'text-[#78d878]' : 'text-[#56e2c2]'}`}>Form {item.spellBookForm ?? 1}</span>
+            <span className={`w-full truncate text-[9px] font-black uppercase tracking-wide ${isPoisonBook(item) ? 'text-[#beff39]' : peacefulRestorationForm(item) === 1 ? 'text-[#78d878]' : 'text-[#56e2c2]'}`}>Form {item.spellBookForm ?? 1}</span>
           )}
           {item.isStorage && !item.storageActive && (
             <span className="w-full truncate text-[9px] font-black uppercase tracking-wide text-[var(--muted)]">Packed storage</span>

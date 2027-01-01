@@ -3839,10 +3839,10 @@ begin
   if v_patch ? 'spellBookForm'
     and (
       public.normalize_item_type(v_item.item_type) <> 'spell book'
-      or lower(public.normalize_item_name(v_item.item_name)) <> lower(public.normalize_item_name('Peaceful Restoration Spell Book'))
+      or lower(public.normalize_item_name(v_item.item_name)) not in ('peaceful restoration spell book', 'intoxicate and prolong spell book')
     )
   then
-    raise exception 'Only Peaceful Restoration spell books can change form.';
+    raise exception 'This item does not support switching forms.';
   end if;
 
   if v_patch ? 'storageActive' and (not v_item.is_storage or public.additional_storage_kind(v_item.item_name, v_item.item_type) is null) then
@@ -3947,7 +3947,7 @@ begin
     set spell_book_form = least(2, greatest(1, (v_patch->>'spellBookForm')::int))
     where id = p_item_id
       and public.normalize_item_type(item_type) = 'spell book'
-      and lower(public.normalize_item_name(item_name)) = lower(public.normalize_item_name('Peaceful Restoration Spell Book'))
+      and lower(public.normalize_item_name(item_name)) in ('peaceful restoration spell book', 'intoxicate and prolong spell book')
     returning * into v_item;
 
     if v_item.id is null then raise exception 'Spell book not found.'; end if;
@@ -7688,6 +7688,55 @@ Form 2: Restores 75 Mana and heals 25 HP. This form cannot be used while the cas
     );
   end if;
 end $$;
+
+-- Award the unique book once, including on campaigns that already ran the catalog seed.
+do $intoxicate$
+declare
+  v_owner public.characters%rowtype;
+  v_slot integer;
+  v_catalog uuid;
+  v_name constant text := 'Intoxicate and Prolong Spell Book';
+  v_notes constant text := 'Intoxicate and Prolong — 40 Mana per cast. Form 1: Give one target eight separate Poison stacks lasting one turn each. Form 2: Add three turns to every active Poison stack on one target. Takes no spell slot.';
+begin
+  insert into public.app_data_repairs(repair_key) values ('intoxicate-and-prolong-eminie-v1')
+  on conflict do nothing;
+  if not found then return; end if;
+
+  begin
+    select c.* into strict v_owner from public.characters c
+    join public.profiles p on p.id = c.owner_user_id
+    where lower(trim(c.name)) = 'eminie' and c.kind = 'player'
+      and (lower(trim(p.username::text)) = 'mad-die' or
+        (lower(trim(p.display_name)) = 'mad-die' and not exists (
+          select 1 from public.profiles account where lower(trim(account.username::text)) = 'mad-die'
+        )))
+    for update of c;
+  exception
+    when no_data_found then
+      delete from public.app_data_repairs where repair_key = 'intoxicate-and-prolong-eminie-v1';
+      raise notice 'No player character Eminie owned by mad-DIE. Book grant pending.';
+      return;
+    when too_many_rows then raise exception 'Multiple characters match Eminie and mad-DIE. No book granted.';
+  end;
+
+  v_catalog := public.upsert_item_catalog_entry(v_name, 'spell book', 'Ascendant', 'Unique Spell Books',
+    array['Open book','Intoxicate and Prolong','Two forms','Does not take a spell slot']::text[],
+    1,false,'{}'::jsonb,'',false,0,v_notes,true,9);
+  if exists (select 1 from public.inventory_items where character_id = v_owner.id
+    and lower(trim(item_name)) = lower(v_name) and public.normalize_item_type(item_type) = 'spell book') then return; end if;
+
+  v_slot := public.find_first_free_inventory_slot(v_owner.id, null, v_owner.inventory_slots);
+  if v_slot is null then
+    if v_owner.inventory_slots >= 120 then raise exception 'Free one inventory slot for Eminie and rerun the grant.'; end if;
+    v_slot := v_owner.inventory_slots;
+    update public.characters set inventory_slots = inventory_slots + 1 where id = v_owner.id;
+  end if;
+  insert into public.inventory_items (character_id, slot_index, item_name, item_description, item_type,
+    rarity, quantity, spell_book_form, item_catalog_id)
+  values (v_owner.id, v_slot, v_name, v_notes, 'spell book', 'Ascendant', 1, 1, v_catalog);
+end;
+$intoxicate$;
+
 
 
 -- ============================================================

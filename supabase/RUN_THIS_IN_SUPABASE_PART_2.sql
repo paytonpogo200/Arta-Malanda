@@ -1624,6 +1624,9 @@ security definer
 set search_path = public, extensions
 as $$
 declare
+  v_battle_id uuid;
+  v_statuses jsonb;
+  v_count int;
   v_profile public.profiles%rowtype;
   v_character public.characters%rowtype;
   v_target public.characters%rowtype;
@@ -1653,10 +1656,63 @@ begin
   where id = p_item_id
     and character_id = v_character.id
     and public.normalize_item_type(item_type) = 'spell book'
-    and lower(public.normalize_item_name(item_name)) = lower(public.normalize_item_name('Peaceful Restoration Spell Book'));
+    and lower(public.normalize_item_name(item_name)) in ('peaceful restoration spell book', 'intoxicate and prolong spell book') for update;
 
-  if v_item.id is null then raise exception 'Peaceful Restoration spell book not found.'; end if;
+  if v_item.id is null then raise exception 'Spell book not found.'; end if;
   v_form := coalesce(v_item.spell_book_form, 1);
+
+  if lower(public.normalize_item_name(v_item.item_name)) = 'intoxicate and prolong spell book' then
+    select b.id into v_battle_id from public.battles b
+    join public.combatants caster on caster.battle_id = b.id
+    where b.status = 'active' and caster.character_id = v_character.id
+    order by b.created_at desc limit 1 for update of b;
+    if not found then raise exception 'The caster must be in an active battle.'; end if;
+
+    select * into strict v_caster_combatant from public.combatants
+      where battle_id = v_battle_id and character_id = v_character.id for update;
+    select * into v_target_combatant from public.combatants
+      where battle_id = v_battle_id and id = p_target_character_id for update;
+    if not found then raise exception 'Choose a target in the same active battle.'; end if;
+    if v_target_combatant.id = v_caster_combatant.id then raise exception 'Choose another combatant.'; end if;
+
+    v_current_mana := least(v_caster_combatant.current_mana,
+      public.character_battle_resource_max(v_character.id,'mana'));
+    if v_current_mana < v_mana_cost then raise exception 'Not enough mana.'; end if;
+    v_remaining_mana := v_current_mana - v_mana_cost;
+    v_statuses := coalesce(v_target_combatant.statuses, '[]'::jsonb);
+    if v_form = 1 then
+      for v_stack in 1..8 loop
+        v_statuses := public.add_battle_effect(v_statuses, 'poison');
+      end loop;
+      v_count := 8;
+    elsif v_form = 2 then
+      select count(*) filter (where active_poison),
+        jsonb_agg(case when active_poison then
+          jsonb_set(effect, '{duration}', to_jsonb(least(99, (effect->>'duration')::int + 3)))
+          else effect end order by pos)
+      into v_count, v_statuses
+      from (
+        select effect, pos, effect->>'key' = 'poison' and (effect->>'duration')::int > 0 as active_poison
+        from jsonb_array_elements(v_target_combatant.statuses) with ordinality as entries(effect, pos)
+      ) stacks;
+      if v_count = 0 then raise exception 'That target has no active Poison stacks.'; end if;
+      if v_statuses = v_target_combatant.statuses then raise exception 'All Poison stacks are already at 99 turns.'; end if;
+    else
+      raise exception 'Choose form 1 or 2.';
+    end if;
+
+    perform public.begin_battle_undo(v_battle_id, 'Intoxicate and Prolong');
+    update public.combatants set statuses = v_statuses where id = v_target_combatant.id;
+    update public.combatants set current_mana = v_remaining_mana where id = v_caster_combatant.id;
+    update public.characters set current_mana = v_remaining_mana where id = v_character.id;
+    perform set_config('app.battle_undo_id','',true);
+    return jsonb_build_object(
+      'spellName','Intoxicate and Prolong','form',v_form,'characterId',v_character.id,
+      'targetCharacterId',v_target_combatant.character_id,'targetCombatantId',v_target_combatant.id,
+      'currentMana',v_remaining_mana,'manaSpent',v_mana_cost,'stackCount',v_count,
+      'targetCurrentHp',v_target_combatant.current_hp,'targetCurrentMana',v_target_combatant.current_mana
+    );
+  end if;
 
   select * into v_target
   from public.characters
@@ -7228,9 +7284,9 @@ begin
 
   if v_patch ? 'spellBookForm' and (
     public.normalize_item_type(v_item.item_type) <> 'spell book'
-    or lower(public.normalize_item_name(v_item.item_name)) <> lower(public.normalize_item_name('Peaceful Restoration Spell Book'))
+    or lower(public.normalize_item_name(v_item.item_name)) not in ('peaceful restoration spell book', 'intoxicate and prolong spell book')
   ) then
-    raise exception 'Only Peaceful Restoration spell books can change form.';
+    raise exception 'This item does not support switching forms.';
   end if;
   if v_patch ? 'displayName' and public.normalize_item_type(v_item.item_type) <> 'pet' then
     raise exception 'Only pet items can be named.';
